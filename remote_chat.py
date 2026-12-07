@@ -10,6 +10,7 @@ A small local server serves the UI (web/) and bridges it with oMLX:
   /local/skills      -> skills (list / save / delete / tools for the model)
   /local/chat        -> chat with a cloud provider (Claude, ChatGPT, DeepSeek, Gemini)
   /local/providers   -> cloud model lists and API key tests
+  /local/browser     -> side browser (open / read pages)
   /local/translate   -> document translation jobs
 The UI opens in a native macOS window (pywebview). Every /api and /local request must carry
 the per-launch token, so other web pages cannot talk to this local server.
@@ -28,6 +29,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
+import browser
 import providers
 import skills
 import translator
@@ -86,16 +88,23 @@ def make_client(url, key):
     return httpx.Client(base_url=url.rstrip("/"), headers=headers, timeout=httpx.Timeout(30.0, read=900.0))
 
 
-def provider_keys():
+def saved_keys():
     return {p: k for p, k in (cfg.get("providers") or {}).items() if k and p in providers.PROVIDERS}
 
 
+def provider_keys():
+    """Keys of the providers that are switched on (a key can be kept but switched off to avoid spending)."""
+    off = set(cfg.get("providers_off") or [])
+    return {p: k for p, k in saved_keys().items() if p not in off}
+
+
 def public_config():
-    keys = provider_keys()
+    keys, active = saved_keys(), provider_keys()
     return {
         "configured": bool(omlx or keys), "omlx": bool(omlx), "version": VERSION, "url": cfg.get("url", ""),
-        "providers": {p: {"name": v["name"], "keys_url": v["keys_url"], "has_key": p in keys}
+        "providers": {p: {"name": v["name"], "keys_url": v["keys_url"], "has_key": p in keys, "enabled": p in active}
                       for p, v in providers.PROVIDERS.items()},
+        "browser": browser.available(), "browser_tools": browser.TOOLS,
         "has_api_key": bool(cfg.get("api_key")), "ssh_host": cfg.get("ssh_host", ""),
         "ssh_user": cfg.get("ssh_user", ""), "has_ssh_password": bool(cfg.get("ssh_password")),
         "default_model": cfg.get("default_model"), "max_rounds": cfg.get("max_tool_rounds", 50),
@@ -254,13 +263,26 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"result": workspace.run(req.get("root"), req.get("name"), req.get("args") or {})})
         if path.startswith("/local/skills"):
             return self.skills(method, path)
+        if path == "/local/browser":
+            return self.send_json(browser.state())
+        if path == "/local/browser/show" and method == "POST":
+            return self.send_json(browser.show(bool(self.json_body().get("open"))))
+        if path == "/local/browser/open" and method == "POST":  # the UI shows a page the model is reading
+            try:
+                browser.open_url(self.json_body().get("url", ""), wait=False)
+            except Exception as e:
+                return self.send_json({"error": {"message": str(e)}}, 400)
+            return self.send_json(browser.state())
+        if path == "/local/browser/tool" and method == "POST":
+            req = self.json_body()
+            return self.send_json({"result": browser.run(req.get("name"), req.get("args") or {})})
         if path == "/local/chat" and method == "POST":
             return self.cloud_chat()
         if path == "/local/providers/models":
             return self.send_json(cloud_models(refresh=q.get("refresh") == "1"))
         if path == "/local/providers/test" and method == "POST":
             req = self.json_body()
-            key = req.get("api_key") or provider_keys().get(req.get("provider"))
+            key = req.get("api_key") or saved_keys().get(req.get("provider"))
             if req.get("provider") not in providers.PROVIDERS or not key:
                 return self.send_json({"ok": False, "error": "no key"})
             return self.send_json(providers.test_key(req["provider"], key))
@@ -282,7 +304,8 @@ class Handler(BaseHTTPRequestHandler):
         provider = body.pop("provider", None)
         key = provider_keys().get(provider)
         if not key:
-            return self.send_json({"error": {"message": f"No API key for {provider}"}}, 400)
+            off = provider in saved_keys()
+            return self.send_json({"error": {"message": f"{provider} is switched off" if off else f"No API key for {provider}"}}, 400)
         started = False
 
         def write(data):

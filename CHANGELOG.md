@@ -2,6 +2,12 @@
 
 All notable changes to this project are listed here. Versions follow [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Side browser inside the app window (WKWebView in a split view) with back, forward, reload, address/search bar, "open in your browser" and close. The model gets `browser_read` (the page the user has open) and `browser_open` (open a URL there and read it), and pages read with `fetch_url` are shown in it (can be turned off in Settings).
+- Switch each cloud provider on or off from the model picker; the key is kept, and nothing is sent while it is off.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added
@@ -17,5 +23,6 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 First public release.
 
+[Unreleased]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.1.0...HEAD
 [1.1.0]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Z3NN-AI/omlx-remote-chat/releases/tag/v1.0.0

@@ -293,3 +293,12 @@ details.plain > summary svg { width: 15px; height: 15px; }
 .menu-head { padding: 10px 10px 4px; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
 .model-item .cloud-ico { width: 14px; height: 14px; color: var(--muted); flex-shrink: 0; }
 .settings-grid a { color: var(--accent); }
+.menu-head { display: flex; align-items: center; justify-content: space-between; }
+.menu-off { padding: 4px 10px 8px; font-size: 12.5px; color: var(--faint); }
+.switch { position: relative; display: inline-block; width: 28px; height: 16px; flex-shrink: 0; cursor: pointer; text-transform: none; }
+.switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+.switch span { position: absolute; inset: 0; border-radius: 9px; background: var(--border); transition: background .15s; }
+.switch span::after { content: ""; position: absolute; left: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.switch input:checked + span { background: var(--accent); }
+.switch input:checked + span::after { transform: translateX(12px); }
+#browserBtn.active { color: var(--accent); }

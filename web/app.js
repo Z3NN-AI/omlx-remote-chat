@@ -25,9 +25,10 @@ const WEB_TOOLS = [
 const S = {
   cfg: {}, models: [], cloudModels: [], mcpTools: [], skills: [], chats: [], currentId: null, attachments: [],
   runs: {},          // running tasks, one per conversation
+  browser: { open: false, url: '', title: '' },   // side browser (native window only)
   online: null, modal: null, hfResults: [],
   prefs: { lang: null, model: null, think: 'auto', budget: null, mcp: true, web: false, files: true, skills: true,
-    workspace: null, skillsDir: null, system: '', showThinking: true },
+    workspace: null, skillsDir: null, system: '', showThinking: true, autoBrowser: true },
 };
 
 // ---------- local server token ----------
@@ -215,6 +216,7 @@ function genParams(prefs = S.prefs) {
 const toolNames = list => new Set((list || []).map(x => x.function.name));
 const isFileTool = name => toolNames(S.cfg.file_tools).has(name);
 const isSkillTool = name => toolNames(S.cfg.skill_tools).has(name);
+const isBrowserTool = name => toolNames(S.cfg.browser_tools).has(name);
 
 function activeTools(prefs = S.prefs) {
   const up = omlxUp();   // web search and MCP tools run on the oMLX server
@@ -222,7 +224,20 @@ function activeTools(prefs = S.prefs) {
   if (prefs.files) tools.push(...(S.cfg.file_tools || []));
   if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
   if (prefs.mcp && up) tools.push(...S.mcpTools.filter(x => !(prefs.web && WEB_ROUTES[x.function.name])));
+  if (S.cfg.browser && (prefs.web || S.browser.open)) tools.push(...(S.cfg.browser_tools || []));
   return tools;
+}
+
+// ---------- side browser ----------
+async function pollBrowser() {
+  if (!S.cfg.browser) return;
+  try { S.browser = await local('/browser'); } catch { return; }
+  $('#browserBtn').classList.toggle('active', !!S.browser.open);
+}
+
+async function toggleBrowser() {
+  S.browser = await local('/browser/show', { open: !S.browser.open });
+  $('#browserBtn').classList.toggle('active', !!S.browser.open);
 }
 
 async function loadModel(id, btn) {
@@ -272,6 +287,7 @@ function renderTopbar() {
   lb.innerHTML = m.is_loading ? `${icon('loader-2', 'spin')} ${t('model.loading')}`
     : m.loaded ? `${icon('power-off')} ${t('model.unload')}` : `${icon('download')} ${t('model.load')} · ${esc(m.estimated_size_formatted || '')}`;
   lb.title = m.id || '';
+  $('#browserBtn').classList.toggle('hidden', !S.cfg.browser);
 
   $('#modelBtn').innerHTML = m.id
     ? `${m.cloud ? icon('cloud') : `<span class="dot ${m.is_loading ? 'busy' : m.loaded ? 'on' : ''}"></span>`}<span class="name">${esc(m.label || m.id)}</span>${icon('chevron-down')}`
@@ -318,6 +334,11 @@ function renderModelMenu() {
   const groups = [['', t('model.groupOmlx')], ...Object.entries(S.cfg.providers || {}).map(([p, v]) => [p, v.name])];
   $('#modelList').innerHTML = groups.map(([p, title]) => {
     const items = list.filter(m => (m.provider || '') === p);
+    const prov = S.cfg.providers?.[p];
+    if (prov?.has_key)   // cloud provider: switch it off to make sure nothing is spent
+      return `<div class="menu-head">${esc(title)}<label class="switch" title="${t(prov.enabled ? 'model.providerOn' : 'model.providerOff')}">
+        <input type="checkbox" data-prov="${p}" ${prov.enabled ? 'checked' : ''}><span></span></label></div>`
+        + (prov.enabled ? items.map(modelItem).join('') : `<div class="menu-off">${t('model.providerOff')}</div>`);
     return items.length ? `<div class="menu-head">${esc(title)}</div>` + items.map(modelItem).join('') : '';
   }).join('') || `<div class="empty-list">${t('common.noResults')}</div>`;
 }
@@ -857,8 +878,12 @@ async function runTool(tc, run) {
     if (!toolNames(run.tools).has(name)) content = `Error: the tool ${name} is not available. Use only the tools you were given.`;
     else if (isFileTool(name)) content = (await local('/files', { root: run.prefs.workspace, name, args })).result;
     else if (isSkillTool(name)) content = (await local('/skills/run', { root: run.prefs.skillsDir, name, args })).result;
+    else if (isBrowserTool(name)) { content = (await local('/browser/tool', { name, args })).result; pollBrowser(); }
     else {
       const route = run.prefs.web ? WEB_ROUTES[name] : null;
+      // let the user see the page the model is reading
+      if (name === 'fetch_url' && route && S.cfg.browser && run.prefs.autoBrowser && args.url)
+        local('/browser/open', { url: args.url }).then(pollBrowser, () => {});
       const timeout = AbortSignal.timeout(120000);
       const signal = AbortSignal.any ? AbortSignal.any([run.abort.signal, timeout]) : run.abort.signal;
       const r = await fetch('/api' + (route || '/v1/mcp/execute'), {
@@ -984,6 +1009,7 @@ function openSettings() {
       <input id="setBudget" class="field" type="number" min="0" step="256" placeholder="${t('settings.budgetPh')}" value="${S.prefs.budget ?? ''}">
       <small>${t('settings.budgetHint')}</small></label>
     <label class="check"><input id="setShowThink" type="checkbox" ${S.prefs.showThinking ? 'checked' : ''}> ${t('settings.showThinking')}</label>
+    ${S.cfg.browser ? `<label class="check"><input id="setAutoBrowser" type="checkbox" ${S.prefs.autoBrowser ? 'checked' : ''}> ${t('settings.autoBrowser')}</label>` : ''}
     <div class="toolbar"><small class="muted-txt">oMLX Remote Chat ${esc(S.cfg.version || '')}</small><span class="spacer"></span><button id="setSave" class="btn btn-accent">${t('common.save')}</button></div>
   </div>`;
   $('#setServer').onclick = openSetup;
@@ -995,6 +1021,7 @@ function openSettings() {
     const b = parseInt($('#setBudget').value, 10);
     S.prefs.budget = b > 0 ? b : null;
     S.prefs.showThinking = $('#setShowThink').checked;
+    if ($('#setAutoBrowser')) S.prefs.autoBrowser = $('#setAutoBrowser').checked;
     const lang = $('#setLang').value;
     if (lang !== S.prefs.lang) { S.prefs.lang = lang; await loadLang(lang); renderAll(); pollHealth(); }
     save(); closeModal(); toast(t('settings.saved'), 'ok');
@@ -1338,12 +1365,22 @@ function bind() {
 
   $('#chatTitle').ondblclick = () => { if (cur()) startRename(cur().id); };
   $('#modelBtn').onclick = () => toggleMenu('#modelMenu');
+  $('#browserBtn').onclick = toggleBrowser;
   $('#thinkBtn').onclick = () => toggleMenu('#thinkMenu');
   $('#plusBtn').onclick = () => toggleMenu('#plusMenu');
   $('#modelSearch').oninput = renderModelMenu;
   $('#modelSearch').onkeydown = e => {
     if (e.key === 'Escape') toggleMenu('#modelMenu', false);
     if (e.key === 'Enter') { const f = $('#modelList .model-item'); if (f) { selectModel(f.dataset.id); toggleMenu('#modelMenu', false); } }
+  };
+  $('#modelList').onchange = async e => {
+    const p = e.target.dataset.prov;
+    if (!p) return;
+    const off = Object.entries(S.cfg.providers).filter(([k, v]) => k === p ? !e.target.checked : v.has_key && !v.enabled).map(([k]) => k);
+    S.cfg = await local('/config', { providers_off: off });
+    await loadCloudModels();
+    if (!info().id) { chooseInitialModel(); save(); renderTopbar(); }
+    renderModelMenu();
   };
   $('#modelList').onclick = e => {
     const it = e.target.closest('.model-item');
@@ -1441,6 +1478,7 @@ function bind() {
   renderTopbar(); renderMessages();
   pollJobs();
   setInterval(pollHealth, 8000);
+  setInterval(pollBrowser, 2000);   // the user can close the panel from its own toolbar
   setInterval(() => { if (S.online && !Object.keys(S.runs).length) refreshModels().catch(() => {}); }, 30000);
   $('#input').focus();
 })();
