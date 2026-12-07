@@ -8,6 +8,7 @@ DIR="$(pwd)"
 # /Applications if we can write there (shows in Finder and Launchpad), otherwise ~/Applications.
 APPS="/Applications"; [ -w "$APPS" ] || { APPS="$HOME/Applications"; mkdir -p "$APPS"; }
 APP="$APPS/oMLX Remote Chat.app"
+VERSION="$(sed -n 's/^VERSION = "\(.*\)"/\1/p' remote_chat.py)"
 
 if [ "$(uname)" != "Darwin" ]; then echo "oMLX Remote Chat only runs on macOS."; exit 1; fi
 
@@ -36,7 +37,7 @@ cat > "$APP/Contents/MacOS/oMLX Remote Chat" <<LAUNCH
 exec "$DIR/.venv/bin/python" "$DIR/remote_chat.py"
 LAUNCH
 chmod +x "$APP/Contents/MacOS/oMLX Remote Chat"
-cat > "$APP/Contents/Info.plist" <<'PLIST'
+cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -44,8 +45,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>oMLX Remote Chat</string>
   <key>CFBundleDisplayName</key><string>oMLX Remote Chat</string>
   <key>CFBundleIdentifier</key><string>io.github.omlx-remote-chat</string>
-  <key>CFBundleVersion</key><string>1.0.0</string>
-  <key>CFBundleShortVersionString</key><string>1.0.0</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleExecutable</key><string>oMLX Remote Chat</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>

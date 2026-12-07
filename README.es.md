@@ -15,6 +15,8 @@ Ejecuta tus modelos en un Mac mini / Mac Studio con oMLX y úsalos desde el port
 - **Chat** en streaming, con Markdown, resaltado de código, pensamiento visible y estadísticas por mensaje (tokens/s, tiempo al primer token, caché).
 - **Nivel de pensamiento** por modelo (no / auto / bajo / medio / alto…), con la misma lógica que el chat web de oMLX, y un límite opcional de tokens de pensamiento.
 - **Imágenes y archivos**: arrastra, pega o adjunta. Las imágenes van a los modelos de visión; PDF, DOCX, PPTX, TXT y MD se convierten en el servidor; otros archivos de texto se incluyen tal cual.
+- **También modelos en la nube** (opcional): añade una API key de Claude (Anthropic), ChatGPT (OpenAI), DeepSeek o Gemini y sus modelos aparecen en el mismo selector, con niveles de razonamiento, imágenes, archivos, skills y carpeta de trabajo. Claude se usa con el SDK oficial de Anthropic. Cada proveedor te cobra lo que uses, y esas conversaciones se envían a sus servidores. La búsqueda web, MCP y la traducción siguen yendo por oMLX.
+- **Renombrar conversaciones**: botón del lápiz o doble clic en una conversación (o en el título de arriba).
 - **Herramientas**: los servidores MCP configurados en oMLX, y la búsqueda web y lectura de páginas integradas en oMLX.
 - **Archivos en una carpeta de trabajo**: el modelo puede crear carpetas y archivos Markdown en la carpeta que elijas. No puede tocar nada fuera de ella y lo que borra va a la Papelera. Ideal para crear fichas o una base de conocimiento para un RAG.
 - **Skills** (al estilo de Claude): carpetas con un archivo `SKILL.md`. El modelo ve sus nombres y descripciones, carga la que encaja con la tarea y puede crear skills nuevas si se lo pides.
@@ -82,7 +84,12 @@ Se agradecen pull requests con idiomas nuevos.
 
 - El servidor local solo escucha en `127.0.0.1` y exige un token aleatorio creado en cada arranque, así que otras páginas web no pueden usarlo.
 - Las herramientas de archivos del modelo están limitadas a la carpeta de trabajo; lo borrado va a la Papelera.
+- Las API keys de la nube solo se guardan en `config.json` (legible solo por tu usuario) y nunca se envían a la interfaz.
 - El texto de páginas web y archivos se pasa al modelo como datos; aun así, revisa lo que hacen los agentes con tus archivos.
+
+## Cambios
+
+Mira [CHANGELOG.md](CHANGELOG.md) y las [versiones publicadas](https://github.com/Z3NN-AI/omlx-remote-chat/releases). Para actualizar: `git pull && ./install.sh`, cierra la app (⌘Q) y ábrela de nuevo.
 
 ## Licencia
 

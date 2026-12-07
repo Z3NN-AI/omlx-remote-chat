@@ -8,6 +8,8 @@ A small local server serves the UI (web/) and bridges it with oMLX:
   /local/start       -> start oMLX on the server machine over SSH
   /local/files       -> workspace file tools for the model
   /local/skills      -> skills (list / save / delete / tools for the model)
+  /local/chat        -> chat with a cloud provider (Claude, ChatGPT, DeepSeek, Gemini)
+  /local/providers   -> cloud model lists and API key tests
   /local/translate   -> document translation jobs
 The UI opens in a native macOS window (pywebview). Every /api and /local request must carry
 the per-launch token, so other web pages cannot talk to this local server.
@@ -26,12 +28,13 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
+import providers
 import skills
 import translator
 import workspace
 
 APP_NAME = "oMLX Remote Chat"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
 DATA = Path.home() / "Library" / "Application Support" / APP_NAME
@@ -83,9 +86,16 @@ def make_client(url, key):
     return httpx.Client(base_url=url.rstrip("/"), headers=headers, timeout=httpx.Timeout(30.0, read=900.0))
 
 
+def provider_keys():
+    return {p: k for p, k in (cfg.get("providers") or {}).items() if k and p in providers.PROVIDERS}
+
+
 def public_config():
+    keys = provider_keys()
     return {
-        "configured": bool(omlx), "version": VERSION, "url": cfg.get("url", ""),
+        "configured": bool(omlx or keys), "omlx": bool(omlx), "version": VERSION, "url": cfg.get("url", ""),
+        "providers": {p: {"name": v["name"], "keys_url": v["keys_url"], "has_key": p in keys}
+                      for p, v in providers.PROVIDERS.items()},
         "has_api_key": bool(cfg.get("api_key")), "ssh_host": cfg.get("ssh_host", ""),
         "ssh_user": cfg.get("ssh_user", ""), "has_ssh_password": bool(cfg.get("ssh_password")),
         "default_model": cfg.get("default_model"), "max_rounds": cfg.get("max_tool_rounds", 50),
@@ -113,6 +123,23 @@ def test_connection(url, key):
         return {"ok": False, "error": "auth" if r.status_code in (401, 403) else f"HTTP {r.status_code}"}
     except (httpx.HTTPError, ValueError) as e:
         return {"ok": False, "error": "unreachable", "detail": str(e)}
+
+
+def cloud_models(refresh=False):
+    """Models of every provider with a key, fetched in parallel. Errors are reported per provider."""
+    keys, models, errors = provider_keys(), [], {}
+
+    def fetch(p, k):
+        try:
+            models.extend(providers.list_models(p, k, refresh))
+        except Exception as e:
+            errors[p] = providers._short(e)
+    threads = [threading.Thread(target=fetch, args=item) for item in keys.items()]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(30)
+    return {"models": models, "errors": errors}
 
 
 # ---------- server start over SSH ----------
@@ -200,6 +227,12 @@ class Handler(BaseHTTPRequestHandler):
                         merged[secret] = cfg.get(secret)
                     elif new.get(secret) == "-":
                         merged[secret] = None
+                keys = dict(cfg.get("providers") or {})
+                for p, k in (new.get("providers") or {}).items():
+                    if p in providers.PROVIDERS and k:
+                        keys[p] = None if k == "-" else k.strip()
+                        providers.forget(p)
+                merged["providers"] = {p: k for p, k in keys.items() if k}
                 with _lock:
                     save_config(merged)
             return self.send_json(public_config())
@@ -221,6 +254,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"result": workspace.run(req.get("root"), req.get("name"), req.get("args") or {})})
         if path.startswith("/local/skills"):
             return self.skills(method, path)
+        if path == "/local/chat" and method == "POST":
+            return self.cloud_chat()
+        if path == "/local/providers/models":
+            return self.send_json(cloud_models(refresh=q.get("refresh") == "1"))
+        if path == "/local/providers/test" and method == "POST":
+            req = self.json_body()
+            key = req.get("api_key") or provider_keys().get(req.get("provider"))
+            if req.get("provider") not in providers.PROVIDERS or not key:
+                return self.send_json({"ok": False, "error": "no key"})
+            return self.send_json(providers.test_key(req["provider"], key))
         if path == "/local/choose-folder" and method == "POST":
             return self.send_json({"path": choose_folder()})
         if path == "/local/open-folder" and method == "POST":
@@ -233,6 +276,38 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith(("/api/", "/local/")):
             return self.send_json({"error": {"message": "not found"}}, 404)
         self.static(path)
+
+    def cloud_chat(self):
+        body = self.json_body()
+        provider = body.pop("provider", None)
+        key = provider_keys().get(provider)
+        if not key:
+            return self.send_json({"error": {"message": f"No API key for {provider}"}}, 400)
+        started = False
+
+        def write(data):
+            nonlocal started
+            if not started:  # headers only once the provider has accepted the request
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                started = True
+            self.wfile.write(data)
+            self.wfile.flush()
+        try:
+            providers.chat(provider, key, body, write)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the UI cancelled (stop button)
+        except Exception as e:  # provider errors are shown to the user
+            msg = providers._short(e)
+            try:
+                if started:
+                    write(providers._sse({"error": {"message": msg}}))
+                else:
+                    self.send_json({"error": {"message": msg}}, 502)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
     def skills(self, method, path):
         req = self.json_body() if method == "POST" else {}

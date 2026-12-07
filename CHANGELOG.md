@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes to this project are listed here. Versions follow [semantic versioning](https://semver.org/).
+
+## [1.1.0] - 2026-12-07
+
+### Added
+- Cloud providers: Claude (Anthropic), ChatGPT (OpenAI), DeepSeek and Gemini. Add an API key in the connection dialog and their models appear in the model picker, grouped by provider. The app also works with cloud providers only, without an oMLX server.
+- Claude uses the official Anthropic SDK with adaptive thinking, effort levels, prompt caching and the server-side refusal fallback on the models that support it.
+- Rename conversations with the pencil button or a double click.
+- Composer like the oMLX web chat: a "+" menu (image, document, tools), the model and thinking level next to the send button, and a context meter.
+
+### Changed
+- The installer reads the version from `remote_chat.py`.
+
+## [1.0.0] - 2026-12-07
+
+First public release.
+
+[1.1.0]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/Z3NN-AI/omlx-remote-chat/releases/tag/v1.0.0

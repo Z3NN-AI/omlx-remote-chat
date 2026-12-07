@@ -23,7 +23,7 @@ const WEB_TOOLS = [
 ];
 
 const S = {
-  cfg: {}, models: [], mcpTools: [], skills: [], chats: [], currentId: null, attachments: [],
+  cfg: {}, models: [], cloudModels: [], mcpTools: [], skills: [], chats: [], currentId: null, attachments: [],
   runs: {},          // running tasks, one per conversation
   online: null, modal: null, hfResults: [],
   prefs: { lang: null, model: null, think: 'auto', budget: null, mcp: true, web: false, files: true, skills: true,
@@ -142,12 +142,28 @@ async function loadState() {
 // ---------- models ----------
 const info = (id = S.prefs.model) => S.models.find(m => m.id === id) || {};
 const isVision = () => info().model_type === 'vlm';
+const modelName = id => info(id).label || String(id || '').replace(/^@[^/]+\//, '');
+const omlxUp = () => S.cfg.omlx && S.online;
 
 async function refreshModels() {
-  const d = await api('/admin/api/models');
-  S.models = d.models || [];
+  const d = S.cfg.omlx && S.online !== false ? await api('/admin/api/models') : {};
+  S.models = [...(d.models || []), ...S.cloudModels];
   renderTopbar();
   if (S.modal === 'models' && modelsTab === 'local') renderModelsModal();
+}
+
+// Models of the cloud providers that have an API key (Claude, ChatGPT, DeepSeek, Gemini).
+async function loadCloudModels(refresh = false) {
+  if (!Object.values(S.cfg.providers || {}).some(p => p.has_key)) S.cloudModels = [];
+  else {
+    try {
+      const d = await local(`/providers/models${refresh ? '?refresh=1' : ''}`);
+      S.cloudModels = d.models || [];
+      for (const [p, e] of Object.entries(d.errors || {})) toast(`${S.cfg.providers[p]?.name || p}: ${e}`, 'err');
+    } catch (e) { toast(e.message, 'err'); }
+  }
+  S.models = [...S.models.filter(m => !m.cloud), ...S.cloudModels];
+  renderTopbar();
 }
 
 async function loadMcpTools() {
@@ -169,7 +185,7 @@ async function loadSkills() {
 function chooseInitialModel() {
   if (S.prefs.model && info().id) return;
   const loaded = S.models.find(m => m.loaded && CHAT_TYPES.has(m.model_type));
-  S.prefs.model = loaded?.id || (info(S.cfg.default_model).id ? S.cfg.default_model : null);
+  S.prefs.model = loaded?.id || (info(S.cfg.default_model).id ? S.cfg.default_model : null) || S.cloudModels[0]?.id || null;
 }
 
 function thinkStops(m = info()) {
@@ -181,6 +197,7 @@ function thinkStops(m = info()) {
 // Same mapping of the thinking level as the oMLX web chat.
 function genParams(prefs = S.prefs) {
   const m = info(prefs.model), levels = m.reasoning_levels || [], lv = prefs.think, p = {};
+  if (m.cloud) return lv !== 'auto' && levels.includes(lv) ? { reasoning_effort: lv } : {};
   if (lv === 'off') p.chat_template_kwargs = { enable_thinking: false };
   else if (lv === 'on') p.chat_template_kwargs = { enable_thinking: true };
   else if (lv !== 'auto' && levels.includes(lv)) {
@@ -200,10 +217,11 @@ const isFileTool = name => toolNames(S.cfg.file_tools).has(name);
 const isSkillTool = name => toolNames(S.cfg.skill_tools).has(name);
 
 function activeTools(prefs = S.prefs) {
-  const tools = prefs.web ? [...WEB_TOOLS] : [];
+  const up = omlxUp();   // web search and MCP tools run on the oMLX server
+  const tools = prefs.web && up ? [...WEB_TOOLS] : [];
   if (prefs.files) tools.push(...(S.cfg.file_tools || []));
   if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
-  if (prefs.mcp) tools.push(...S.mcpTools.filter(x => !(prefs.web && WEB_ROUTES[x.function.name])));
+  if (prefs.mcp && up) tools.push(...S.mcpTools.filter(x => !(prefs.web && WEB_ROUTES[x.function.name])));
   return tools;
 }
 
@@ -250,13 +268,13 @@ function renderTopbar() {
   $('#chatTitle').textContent = cur()?.title || t('side.newChat');
   const lb = $('#loadBtn');
   lb.disabled = !!m.is_loading;
-  lb.className = `btn btn-small ${m.loaded ? 'btn-danger' : ''}` + (m.id ? '' : ' hidden');
+  lb.className = `btn btn-small ${m.loaded ? 'btn-danger' : ''}` + (m.id && !m.cloud ? '' : ' hidden');
   lb.innerHTML = m.is_loading ? `${icon('loader-2', 'spin')} ${t('model.loading')}`
     : m.loaded ? `${icon('power-off')} ${t('model.unload')}` : `${icon('download')} ${t('model.load')} · ${esc(m.estimated_size_formatted || '')}`;
   lb.title = m.id || '';
 
   $('#modelBtn').innerHTML = m.id
-    ? `<span class="dot ${m.is_loading ? 'busy' : m.loaded ? 'on' : ''}"></span><span class="name">${esc(m.id)}</span>${icon('chevron-down')}`
+    ? `${m.cloud ? icon('cloud') : `<span class="dot ${m.is_loading ? 'busy' : m.loaded ? 'on' : ''}"></span>`}<span class="name">${esc(m.label || m.id)}</span>${icon('chevron-down')}`
     : `${icon('box')}<span class="name">${t('model.choose')}</span>${icon('chevron-down')}`;
 
   const stops = thinkStops(m);
@@ -266,14 +284,15 @@ function renderTopbar() {
   tb.innerHTML = `${icon('brain')}<span class="name">${S.prefs.think === 'auto' ? t('think.reasoning') : levelLabel(S.prefs.think)}</span>${icon('chevron-down')}`;
   $('#thinkMenu').innerHTML = stops.map(s => `<div class="menu-item" data-level="${s}">${levelLabel(s)}${S.prefs.think === s ? icon('check', 'tick') : ''}</div>`).join('');
 
-  $('#toolPills').innerHTML = TOOL_TOGGLES.filter(([k]) => S.prefs[k]).map(([k, ic, lbl, title]) =>
+  const usable = TOOL_TOGGLES.filter(([k]) => S.cfg.omlx || (k !== 'web' && k !== 'mcp'));   // web and MCP run on oMLX
+  $('#toolPills').innerHTML = usable.filter(([k]) => S.prefs[k]).map(([k, ic, lbl, title]) =>
     `<span class="pill" title="${esc(k === 'files' ? t('chip.filesTitle', { path: S.prefs.workspace || '' }) : t(title))}">${icon(ic)}<span class="lbl">${esc(pillLabel(k, lbl))}</span>`
     + `<button data-off="${k}" title="${t('common.remove')}">${icon('x')}</button></span>`).join('');
   $('#plusMenu').innerHTML = `
     <div class="menu-item" data-act="image">${icon('image')}${t('composer.image')}</div>
     <div class="menu-item" data-act="doc">${icon('file-text')}${t('composer.document')}</div>
     <div class="menu-sep"></div>
-    ${TOOL_TOGGLES.map(([k, ic, , title]) => `<div class="menu-item" data-toggle="${k}">${icon(ic)}${t(title)}${k === 'mcp' && S.mcpTools.length ? ` <small>(${S.mcpTools.length})</small>` : ''}${S.prefs[k] ? icon('check', 'tick') : ''}</div>`).join('')}`;
+    ${usable.map(([k, ic, , title]) => `<div class="menu-item" data-toggle="${k}">${icon(ic)}${t(title)}${k === 'mcp' && S.mcpTools.length ? ` <small>(${S.mcpTools.length})</small>` : ''}${S.prefs[k] ? icon('check', 'tick') : ''}</div>`).join('')}`;
   renderModelMenu();
   renderCtx();
   icons();
@@ -294,16 +313,24 @@ function renderCtx() {
 
 function renderModelMenu() {
   const q = $('#modelSearch').value.toLowerCase();
-  const list = S.models.filter(m => CHAT_TYPES.has(m.model_type) && m.id.toLowerCase().includes(q))
-    .sort((a, b) => (b.loaded - a.loaded) || a.id.localeCompare(b.id));
-  $('#modelList').innerHTML = list.map(m => `
+  const list = S.models.filter(m => CHAT_TYPES.has(m.model_type) && `${m.id} ${m.label || ''}`.toLowerCase().includes(q))
+    .sort((a, b) => (b.loaded - a.loaded) || (a.label || a.id).localeCompare(b.label || b.id));
+  const groups = [['', t('model.groupOmlx')], ...Object.entries(S.cfg.providers || {}).map(([p, v]) => [p, v.name])];
+  $('#modelList').innerHTML = groups.map(([p, title]) => {
+    const items = list.filter(m => (m.provider || '') === p);
+    return items.length ? `<div class="menu-head">${esc(title)}</div>` + items.map(modelItem).join('') : '';
+  }).join('') || `<div class="empty-list">${t('common.noResults')}</div>`;
+}
+
+function modelItem(m) {
+  return `
     <div class="model-item ${m.id === S.prefs.model ? 'sel' : ''}" data-id="${esc(m.id)}">
-      <span class="dot ${m.is_loading ? 'busy' : m.loaded ? 'on' : ''}"></span>
-      <span class="name">${esc(m.id)}</span>
+      ${m.cloud ? icon('cloud', 'cloud-ico') : `<span class="dot ${m.is_loading ? 'busy' : m.loaded ? 'on' : ''}"></span>`}
+      <span class="name">${esc(m.label || m.id)}</span>
       ${m.model_type === 'vlm' ? `<span class="badge vision">${t('badge.vision')}</span>` : ''}
       ${(m.reasoning_levels || []).length ? `<span class="badge think">${t('badge.reasons')}</span>` : ''}
       <span class="size">${esc(m.estimated_size_formatted || '')}</span>
-    </div>`).join('') || `<div class="empty-list">${t('common.noResults')}</div>`;
+    </div>`;
 }
 
 // Drop-up menus of the composer (one open at a time).
@@ -323,12 +350,12 @@ function toggleMenu(id, show) {
 // ---------- server status ----------
 async function pollHealth() {
   let h = null;
-  if (S.cfg.configured) { try { const r = await fetch('/api/health'); if (r.ok) h = await r.json(); } catch { /* offline */ } }
+  if (S.cfg.omlx) { try { const r = await fetch('/api/health'); if (r.ok) h = await r.json(); } catch { /* offline */ } }
   const wasOnline = S.online;
   S.online = !!h;
   const st = $('#serverStatus');
   $('.dot', st).className = `dot ${S.online ? 'on' : 'off'}`;
-  $('#startServer').classList.toggle('hidden', S.online || !S.cfg.configured);
+  $('#startServer').classList.toggle('hidden', S.online || !S.cfg.omlx);
   if (S.online) {
     const p = h.engine_pool || {};
     $('.txt', st).textContent = t(p.loaded_count === 1 ? 'server.onlineOne' : 'server.online', { n: p.loaded_count ?? 0 });
@@ -336,7 +363,7 @@ async function pollHealth() {
     $('.mem-txt', st).textContent = t('server.memory', { used: fmtSize(p.current_model_memory), total: fmtSize(p.final_ceiling) });
     if (wasOnline === false) { await refreshModels().catch(() => {}); await loadMcpTools(); toast(t('toast.connected'), 'ok'); }
   } else {
-    $('.txt', st).textContent = S.cfg.configured ? t('server.offline') : t('server.notConfigured');
+    $('.txt', st).textContent = S.cfg.omlx ? t('server.offline') : t('server.notConfigured');
     $('.mem-fill', st).style.width = '0';
     $('.mem-txt', st).textContent = S.cfg.url || '';
   }
@@ -364,9 +391,31 @@ function renderChatList() {
     <div class="chat-item ${c.id === S.currentId ? 'active' : ''}" data-id="${c.id}">
       ${S.runs[c.id] ? `<span class="run" title="${t('chat.working')}">${icon('loader-2', 'spin')}</span>` : ''}
       <span class="t">${esc(c.title)}</span>
+      <button class="ren" data-ren="${c.id}" title="${t('chat.rename')}">${icon('pencil')}</button>
       <button class="del" data-del="${c.id}" title="${t('chat.delete')}">${icon('trash-2')}</button>
     </div>`).join('') || `<div class="empty-list">${t('chat.none')}</div>`;
   icons();
+}
+
+// Rename a conversation in place (pencil button or double click).
+function startRename(id) {
+  const c = S.chats.find(x => x.id === id);
+  const span = $(`.chat-item[data-id="${id}"] .t`);
+  if (!c || !span) return;
+  const inp = document.createElement('input');
+  inp.className = 'rename'; inp.value = c.title;
+  span.replaceWith(inp); inp.focus(); inp.select();
+  let done = false;
+  const finish = keep => {
+    if (done) return;
+    done = true;
+    const v = inp.value.trim();
+    if (keep && v && v !== c.title) { c.title = v.slice(0, 120); save(); }
+    renderChatList(); renderTopbar();
+  };
+  inp.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') finish(true); else if (e.key === 'Escape') finish(false); };
+  inp.onblur = () => finish(true);
+  inp.onclick = e => e.stopPropagation();
 }
 
 function openChat(id) {
@@ -388,7 +437,7 @@ function deleteChat(id) {
 // ---------- message rendering ----------
 function emptyState() {
   return `<div class="empty"><img src="logo.svg" alt=""><h1>${t('empty.title')}</h1>
-    <div>${S.prefs.model ? t('empty.model', { model: `<b>${esc(S.prefs.model)}</b>` }) : t('empty.chooseModel')}</div></div>`;
+    <div>${S.prefs.model ? t('empty.model', { model: `<b>${esc(modelName(S.prefs.model))}</b>` }) : t('empty.chooseModel')}</div></div>`;
 }
 
 function userEl(m) {
@@ -410,7 +459,7 @@ function userEl(m) {
 function assistantRow(model) {
   const row = document.createElement('div');
   row.className = 'row assistant';
-  row.innerHTML = `<div class="who"><img src="logo.svg" alt="">${esc(model || '')}</div><div class="body"></div>`;
+  row.innerHTML = `<div class="who"><img src="logo.svg" alt="">${esc(modelName(model))}</div><div class="body"></div>`;
   return { row, body: $('.body', row) };
 }
 
@@ -569,12 +618,14 @@ function systemPrompt(run) {
 }
 
 function apiMessages(c, run) {
+  const claude = info(run.prefs.model).provider === 'anthropic';
   const out = [{ role: 'system', content: systemPrompt(run) }];
   for (const m of c.messages) {
     if (m.role === 'assistant' && !m.content && !m.tool_calls?.length) continue;
     const o = { role: m.role, content: m.content ?? '' };
     if (m.tool_calls?.length) { o.tool_calls = m.tool_calls; if (!m.content) o.content = null; }
     if (m.tool_call_id) o.tool_call_id = m.tool_call_id;
+    if (claude && m._anthropic) o.x_anthropic = m._anthropic;   // Claude needs its own blocks back unchanged
     out.push(o);
   }
   return out;
@@ -595,7 +646,8 @@ async function send() {
   if (!text && !S.attachments.length) return;
   if (!S.cfg.configured) return openSetup();
   if (!S.prefs.model) return toast(t('toast.chooseModel'), 'warn');
-  if (!S.online) return toast(t('toast.offline'), 'err');
+  if (!info().id) return toast(t('toast.modelGone'), 'err');
+  if (!info().cloud && !S.online) return toast(t('toast.offline'), 'err');
 
   let c = cur();
   if (!c) {
@@ -656,9 +708,15 @@ async function send() {
 async function streamOnce(c, run, tools) {
   const body = run.body;
   const m = { role: 'assistant', content: '', _model: run.prefs.model };
-  const req = { model: run.prefs.model, messages: apiMessages(c, run), stream: true,
-    stream_options: { include_usage: true }, return_progress: true, ...genParams(run.prefs) };
+  const mi = info(run.prefs.model);
+  const req = mi.cloud
+    ? { provider: mi.provider, model: mi.name, messages: apiMessages(c, run), stream: true,
+        stream_options: { include_usage: true }, ...genParams(run.prefs) }
+    : { model: run.prefs.model, messages: apiMessages(c, run), stream: true,
+        stream_options: { include_usage: true }, return_progress: true, ...genParams(run.prefs) };
   if (tools.length) req.tools = tools;
+  const tStart = performance.now();
+  let tFirst = null, refused = null;
 
   // Live view of this message
   const wrap = document.createElement('div');
@@ -684,7 +742,7 @@ async function streamOnce(c, run, tools) {
   };
   const schedule = () => { if (!frame) frame = requestAnimationFrame(paint); };
 
-  const resp = await fetch('/api/v1/chat/completions', {
+  const resp = await fetch(mi.cloud ? '/local/chat' : '/api/v1/chat/completions', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req), signal: run.abort.signal,
   }).catch(e => { if (e.name === 'AbortError') return null; throw new Error(t('toast.noConnection', { error: e.message })); });
   if (!resp) { wrap.remove(); m._aborted = true; return m; }
@@ -708,13 +766,15 @@ async function streamOnce(c, run, tools) {
         try { ev = JSON.parse(data); } catch { continue; }
         if (ev.error && !ev.choices) throw new Error(typeof ev.error === 'string' ? ev.error : ev.error.message);
         if (ev.usage) m._stats = ev.usage;
+        if (ev.x_anthropic) m._anthropic = ev.x_anthropic;
+        if (ev.x_refusal) refused = ev.x_refusal;
         if (ev.prompt_progress && !first) {
           const p = ev.prompt_progress;
           setStatus(t('stream.reading', { done: fmtNum(p.processed), total: fmtNum(p.total) }), p.total ? 100 * p.processed / p.total : 0);
         }
         for (const ch of ev.choices || []) {
           const d = ch.delta || {};
-          if ((d.reasoning_content || d.content || d.tool_calls) && !first) { first = true; status.remove(); }
+          if ((d.reasoning_content || d.content || d.tool_calls) && !first) { first = true; tFirst = performance.now(); status.remove(); }
           if (d.reasoning_content) {
             m._thinking = (m._thinking || '') + d.reasoning_content;
             if (!think && m._thinking.trim()) {
@@ -751,6 +811,16 @@ async function streamOnce(c, run, tools) {
     else m._error = e.message;
   }
   if (frame) cancelAnimationFrame(frame);
+  if (refused) {   // Claude declined: the partial answer is discarded
+    m.content = ''; m._thinking = ''; calls = {}; delete m._anthropic;
+    m._error = t('err.refusal', { category: refused });
+  }
+  // Cloud APIs do not report speed: measure it here.
+  if (m._stats && m._stats.generation_tokens_per_second == null && tFirst) {
+    const secs = (performance.now() - tFirst) / 1000;
+    m._stats.time_to_first_token = (tFirst - tStart) / 1000;
+    m._stats.generation_tokens_per_second = secs > 0 ? (m._stats.completion_tokens || 0) / secs : 0;
+  }
   if (think && !m._thinkSecs) {
     m._thinkSecs = ((Date.now() - thinkStart) / 1000).toFixed(1);
     $('.lbl', think).textContent = t('think.thoughtFor', { s: m._thinkSecs });
@@ -847,8 +917,25 @@ function openSetup() {
             <small>${t('setup.sshPassHint')}</small></label>
         </div>
       </div></details>
+    <details class="plain" ${Object.values(c.providers || {}).some(p => p.has_key) ? 'open' : ''}><summary>${icon('cloud')} ${t('setup.cloud')}</summary>
+      <div class="settings-grid" style="margin-top:12px">
+        <small>${t('setup.cloudHint')}</small>
+        ${Object.entries(c.providers || {}).map(([p, v]) => `<label class="blk">${esc(v.name)}
+          <div class="toolbar" style="margin:0"><input id="pk_${p}" class="field" type="password" autocomplete="off"
+            placeholder="${v.has_key ? t('setup.keySaved') : t('setup.cloudKeyPh')}">
+            <button class="btn" data-ptest="${p}">${t('setup.test')}</button></div>
+          <small><a href="${esc(v.keys_url)}" target="_blank" rel="noopener">${t('setup.getKey')}</a> · <span id="pr_${p}"></span></small></label>`).join('')}
+      </div></details>
     <div class="toolbar"><span class="spacer"></span><button id="suSave" class="btn btn-accent">${t('common.save')}</button></div>
   </div>`;
+  $('#modalBody').querySelectorAll('[data-ptest]').forEach(b => b.onclick = async e => {
+    e.preventDefault();
+    const p = b.dataset.ptest, out = $(`#pr_${p}`);
+    out.textContent = t('setup.testing'); out.className = '';
+    const r = await local('/providers/test', { provider: p, api_key: $(`#pk_${p}`).value.trim() });
+    out.textContent = r.ok ? `✓ ${t('setup.okCloud', { n: r.models })}` : `✗ ${r.error}`;
+    out.className = r.ok ? 'ok-txt' : 'err-txt';
+  });
   $('#modalClose').classList.toggle('hidden', !c.configured);
   $('#suTest').onclick = async () => {
     $('#suResult').textContent = t('setup.testing');
@@ -858,15 +945,20 @@ function openSetup() {
   };
   $('#suSave').onclick = async () => {
     const url = $('#suUrl').value.trim();
-    if (!/^https?:\/\//.test(url)) return toast(t('setup.urlInvalid'), 'err');
+    const keys = Object.fromEntries(Object.keys(c.providers || {}).map(p => [p, $(`#pk_${p}`).value.trim()]));
+    const anyCloud = Object.entries(c.providers || {}).some(([p, v]) => (v.has_key && keys[p] !== '-') || (keys[p] && keys[p] !== '-'));
+    if (url && !/^https?:\/\//.test(url)) return toast(t('setup.urlInvalid'), 'err');
+    if (!url && !anyCloud) return toast(t('setup.needOne'), 'err');
     S.cfg = await local('/config', { url, api_key: $('#suKey').value.trim(), ssh_host: $('#suHost').value.trim(),
-      ssh_user: $('#suUser').value.trim(), ssh_password: $('#suPass').value });
+      ssh_user: $('#suUser').value.trim(), ssh_password: $('#suPass').value, providers: keys });
+    if (Object.values(keys).some(Boolean)) await loadCloudModels(true);
     $('#modalClose').classList.remove('hidden');
     closeModal();
     toast(t('setup.saved'), 'ok');
     S.online = null;
     await pollHealth();
-    if (S.online) { await refreshModels().catch(e => toast(e.message, 'err')); await loadMcpTools(); chooseInitialModel(); save(); renderTopbar(); renderMessages(); }
+    if (S.online) { await refreshModels().catch(e => toast(e.message, 'err')); await loadMcpTools(); }
+    chooseInitialModel(); save(); renderTopbar(); renderMessages();
   };
   icons();
 }
@@ -980,7 +1072,7 @@ function renderModelsModal() {
   clearInterval(tasksTimer);
   if (modelsTab === 'local') {
     const q = ($('#mFilter')?.value || '').toLowerCase();
-    const list = S.models.filter(m => (showAllTypes || CHAT_TYPES.has(m.model_type)) && m.id.toLowerCase().includes(q))
+    const list = S.models.filter(m => !m.cloud && (showAllTypes || CHAT_TYPES.has(m.model_type)) && m.id.toLowerCase().includes(q))
       .sort((a, b) => (b.loaded - a.loaded) || a.id.localeCompare(b.id));
     body.innerHTML = tabs + `<div class="toolbar"><input id="mFilter" class="field" placeholder="${t('models.filter')}" value="${esc(q)}">
       <label class="check"><input id="mAll" type="checkbox" ${showAllTypes ? 'checked' : ''}> ${t('models.showAll')}</label></div>
@@ -1067,7 +1159,7 @@ function quietParams(m) {
 }
 
 function openTranslate() {
-  if (!info(TR.model).id) TR.model = S.prefs.model;
+  if (!info(TR.model).id || info(TR.model).cloud) TR.model = info().cloud ? null : S.prefs.model;
   TR.lang ??= t('tr.defaultLang');
   openModal('translate', t('tr.title'), true);
   renderTranslate();
@@ -1083,7 +1175,7 @@ function setTrFile(f) {
 
 function renderTranslate() {
   if (S.modal !== 'translate') return;
-  const models = S.models.filter(m => CHAT_TYPES.has(m.model_type))
+  const models = S.models.filter(m => !m.cloud && CHAT_TYPES.has(m.model_type))   // translation runs on oMLX
     .sort((a, b) => (b.loaded - a.loaded) || a.id.localeCompare(b.id));
   const langs = L['tr.languages'] || LEN['tr.languages'] || [];
   $('#modalBody').innerHTML = `
@@ -1235,10 +1327,16 @@ function bind() {
   $('#chatList').onclick = e => {
     const del = e.target.closest('[data-del]');
     if (del) return deleteChat(del.dataset.del);
+    const ren = e.target.closest('[data-ren]');
+    if (ren) return startRename(ren.dataset.ren);
     const item = e.target.closest('.chat-item');
-    if (item) openChat(item.dataset.id);
+    if (!item) return;
+    // the first click re-renders the list, so a real dblclick never fires: count clicks instead
+    if (e.detail === 2) return startRename(item.dataset.id);
+    if (e.detail === 1) openChat(item.dataset.id);
   };
 
+  $('#chatTitle').ondblclick = () => { if (cur()) startRename(cur().id); };
   $('#modelBtn').onclick = () => toggleMenu('#modelMenu');
   $('#thinkBtn').onclick = () => toggleMenu('#thinkMenu');
   $('#plusBtn').onclick = () => toggleMenu('#plusMenu');
@@ -1330,14 +1428,14 @@ function bind() {
   loadSkills();
   if (!S.cfg.configured) { openSetup(); }
   else {
-    await pollHealth();
+    await Promise.all([pollHealth(), loadCloudModels()]);
     if (S.online) {
       await refreshModels().catch(e => toast(e.message, 'err'));
       await loadMcpTools();
-      chooseInitialModel();
-    } else {
+    } else if (S.cfg.omlx) {
       toast(t('toast.offlineStart'), 'err');
     }
+    chooseInitialModel();
   }
   save();
   renderTopbar(); renderMessages();

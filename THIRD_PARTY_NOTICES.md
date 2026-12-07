@@ -14,6 +14,7 @@ Python dependencies (installed by `install.sh`, not bundled):
 | Package | License |
 |---|---|
 | [httpx](https://github.com/encode/httpx) | BSD-3-Clause |
+| [anthropic](https://github.com/anthropics/anthropic-sdk-python) | Apache-2.0 |
 | [pywebview](https://github.com/r0x0r/pywebview) | BSD-3-Clause |
 | [PyMuPDF](https://github.com/pymupdf/PyMuPDF) and [pymupdf4llm](https://github.com/pymupdf/pymupdf4llm) | AGPL-3.0 (or commercial) |
 | [Python-Markdown](https://github.com/Python-Markdown/markdown) | BSD-3-Clause |

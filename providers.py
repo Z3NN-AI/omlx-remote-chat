@@ -1,0 +1,367 @@
+"""Cloud providers: Anthropic (Claude), OpenAI (ChatGPT), DeepSeek and Google Gemini.
+
+The UI always speaks the OpenAI chat-completions format (the same as oMLX). OpenAI, DeepSeek
+and Gemini accept it directly, so their requests are forwarded as they are. Claude is called
+through the official Anthropic SDK and its stream is translated back into OpenAI-style chunks.
+
+Model ids in the UI look like "@openai/gpt-5.1" so they never clash with oMLX ids.
+"""
+import base64
+import json
+import re
+import threading
+import time
+import xml.etree.ElementTree as ET
+import zipfile
+from io import BytesIO
+
+import httpx
+
+PROVIDERS = {
+    "anthropic": {"name": "Claude (Anthropic)", "keys_url": "https://platform.claude.com/settings/keys"},
+    "openai": {"name": "ChatGPT (OpenAI)", "base": "https://api.openai.com/v1",
+               "keys_url": "https://platform.openai.com/api-keys"},
+    "deepseek": {"name": "DeepSeek", "base": "https://api.deepseek.com",
+                 "keys_url": "https://platform.deepseek.com/api_keys"},
+    "gemini": {"name": "Gemini (Google)", "base": "https://generativelanguage.googleapis.com/v1beta/openai",
+               "keys_url": "https://aistudio.google.com/apikey"},
+}
+# Claude models that get the server-side refusal fallback (another model continues if one declines).
+FALLBACK_MODELS = {"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"}
+OPENAI_STD = {"model", "messages", "stream", "stream_options", "tools", "reasoning_effort"}
+
+_models = {}          # provider -> (timestamp, [model dicts]) cache
+_lock = threading.Lock()
+
+
+class ProviderError(Exception):
+    pass
+
+
+# ---------- model lists ----------
+def list_models(provider, key, refresh=False):
+    with _lock:
+        hit = _models.get(provider)
+        if hit and not refresh and time.time() - hit[0] < 600:
+            return hit[1]
+    models = _anthropic_models(key) if provider == "anthropic" else _openai_like_models(provider, key)
+    with _lock:
+        _models[provider] = (time.time(), models)
+    return models
+
+
+def forget(provider=None):
+    with _lock:
+        _models.clear() if provider is None else _models.pop(provider, None)
+
+
+def _entry(provider, name, label=None, vision=True, levels=(), context=None, max_out=None):
+    return {"id": f"@{provider}/{name}", "name": name, "label": label or name, "provider": provider, "cloud": True,
+            "loaded": True, "model_type": "vlm" if vision else "llm", "reasoning_levels": list(levels),
+            "model_context_length": context, "max_output": max_out}
+
+
+def _anthropic_models(key):
+    import anthropic
+    client = anthropic.Anthropic(api_key=key)
+    out = []
+    for m in client.models.list():
+        caps = m.capabilities or {}
+        if hasattr(caps, "model_dump"):  # typed object in recent SDKs, plain dict in older ones
+            caps = caps.model_dump()
+
+        def sup(*path):
+            node = caps
+            for p in path:
+                node = node.get(p) if isinstance(node, dict) else None
+            return bool(isinstance(node, dict) and node.get("supported"))
+        if sup("thinking", "types", "adaptive"):
+            levels = [lv for lv in ("low", "medium", "high", "xhigh", "max") if sup("effort", lv)]
+        elif sup("thinking", "types", "enabled"):
+            levels = ["off", "on"]
+        else:
+            levels = []
+        out.append(_entry("anthropic", m.id, m.display_name, sup("image_input"), levels,
+                          m.max_input_tokens, m.max_tokens))
+    return out
+
+
+_SKIP = re.compile(r"audio|realtime|tts|transcri|image|embed|search|moderation|instruct|codex|davinci|babbage"
+                   r"|imagen|veo|aqa|live|learnlm|gemma|computer|deep-research")
+
+
+def _openai_like_models(provider, key):
+    base = PROVIDERS[provider]["base"]
+    try:
+        r = httpx.get(f"{base}/models", headers={"Authorization": f"Bearer {key}"}, timeout=15)
+    except httpx.HTTPError as e:
+        raise ProviderError(str(e))
+    if r.status_code != 200:
+        raise ProviderError(_err_text(r.text, r.status_code))
+    out = []
+    for m in r.json().get("data", []):
+        name = m["id"].removeprefix("models/")
+        if provider == "openai":
+            if not re.match(r"(gpt-|o\d|chatgpt-)", name) or _SKIP.search(name):
+                continue
+            vision = bool(re.search(r"gpt-4o|gpt-4\.1|gpt-5|^o\d|chatgpt-4o", name))
+            levels = ["low", "medium", "high"] if re.match(r"(o\d|gpt-5)", name) and "chat" not in name else []
+        elif provider == "gemini":
+            if "gemini" not in name or _SKIP.search(name):
+                continue
+            vision, levels = True, (["low", "medium", "high"] if re.search(r"gemini-(2\.5|[3-9])", name) else [])
+        else:  # deepseek: text only; thinking depends on the model (deepseek-reasoner)
+            vision, levels = False, []
+        out.append(_entry(provider, name, vision=vision, levels=levels))
+    return sorted(out, key=lambda x: x["name"])
+
+
+def test_key(provider, key):
+    try:
+        forget(provider)
+        return {"ok": True, "models": len(list_models(provider, key, refresh=True))}
+    except Exception as e:  # shown to the user in the connection dialog
+        return {"ok": False, "error": _short(e)}
+
+
+def _short(e):
+    s = getattr(e, "message", None) or str(e)
+    return s[:300]
+
+
+def _err_text(text, status):
+    try:
+        d = json.loads(text)
+        if isinstance(d, list):
+            d = d[0]
+        m = (d.get("error") or {}).get("message") if isinstance(d.get("error"), dict) else d.get("error")
+        return m or text[:300]
+    except (ValueError, AttributeError):
+        return text[:300] or f"HTTP {status}"
+
+
+# ---------- attachments ----------
+def _data_url(url):
+    m = re.match(r"data:([^;,]+)?(;base64)?,(.*)$", url, re.S)
+    if not m:
+        return None, None
+    data = base64.b64decode(m.group(3)) if m.group(2) else m.group(3).encode()
+    return m.group(1) or "application/octet-stream", data
+
+
+def _office_text(data, ext):
+    """Plain text from .docx / .pptx (they are zip files with XML inside)."""
+    z = zipfile.ZipFile(BytesIO(data))
+    if ext == "docx":
+        names = ["word/document.xml"]
+    else:
+        names = sorted((n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)),
+                       key=lambda n: int(re.search(r"(\d+)", n.rsplit("/", 1)[1]).group(1)))
+    parts = []
+    for i, n in enumerate(names, 1):
+        root = ET.fromstring(z.read(n))
+        paras = []
+        for p in root.iter():
+            if p.tag.endswith("}p"):
+                text = "".join(t.text or "" for t in p.iter() if t.tag.endswith("}t"))
+                if text.strip():
+                    paras.append(text)
+        parts.append((f"--- Slide {i} ---\n" if ext == "pptx" else "") + "\n".join(paras))
+    return "\n\n".join(parts)
+
+
+def _file_part(part, provider):
+    """oMLX converts documents on the server; for cloud providers we do it here."""
+    f = part.get("file") or {}
+    name = f.get("filename", "file")
+    ext = name.rsplit(".", 1)[-1].lower()
+    _, data = _data_url(f.get("file_data", ""))
+    if data is None:
+        return {"type": "text", "text": f"[{name}: could not read the attachment]"}
+    try:
+        if ext == "pdf" and provider == "anthropic":
+            return {"type": "x_pdf", "data": base64.b64encode(data).decode(), "name": name}
+        if ext == "pdf":
+            import pymupdf
+            with pymupdf.open(stream=data, filetype="pdf") as doc:
+                text = "\n\n".join(p.get_text() for p in doc)
+        elif ext in ("docx", "pptx"):
+            text = _office_text(data, ext)
+        else:
+            text = data.decode("utf-8", errors="replace")
+    except Exception as e:
+        return {"type": "text", "text": f"[{name}: could not read the attachment ({e})]"}
+    return {"type": "text", "text": f"File `{name}`:\n```\n{text}\n```"}
+
+
+def _prepare(messages, provider, vision):
+    out = []
+    for m in messages:
+        m = dict(m)
+        if isinstance(m.get("content"), list):
+            parts = []
+            for p in m["content"]:
+                if p.get("type") == "file":
+                    parts.append(_file_part(p, provider))
+                elif p.get("type") == "image_url" and not vision:
+                    parts.append({"type": "text", "text": "[image omitted: this model cannot see images]"})
+                else:
+                    parts.append(p)
+            if provider != "anthropic" and all(p.get("type") == "text" for p in parts):
+                parts = "\n\n".join(p["text"] for p in parts)  # plain string: accepted by every provider
+            m["content"] = parts
+        out.append(m)
+    return out
+
+
+# ---------- chat ----------
+def _sse(obj):
+    return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode()
+
+
+def chat(provider, key, body, write):
+    """Stream a chat completion; `write(bytes)` sends OpenAI-style SSE to the UI."""
+    model = body["model"]
+    info = next((m for m in list_models(provider, key) if m["name"] == model), {})
+    messages = _prepare(body.get("messages", []), provider, info.get("model_type") == "vlm")
+    if provider == "anthropic":
+        return _anthropic_chat(key, model, info, {**body, "messages": messages}, write)
+    req = {k: v for k, v in body.items() if k in OPENAI_STD}
+    req["messages"] = [{k: v for k, v in m.items() if not k.startswith("x_")} for m in messages]
+    if provider == "deepseek":
+        req.pop("reasoning_effort", None)
+    base = PROVIDERS[provider]["base"]
+    with httpx.Client(timeout=httpx.Timeout(30.0, read=900.0)) as c:
+        with c.stream("POST", f"{base}/chat/completions", json=req,
+                      headers={"Authorization": f"Bearer {key}"}) as r:
+            if r.status_code != 200:
+                raise ProviderError(_err_text(r.read().decode(errors="replace"), r.status_code))
+            for chunk in r.iter_raw():
+                write(chunk)
+
+
+def to_anthropic(messages):
+    """OpenAI-format history -> (system text, Anthropic messages)."""
+    system, out = [], []
+    for m in messages:
+        role, content = m.get("role"), m.get("content")
+        if role == "system":
+            system.append(content if isinstance(content, str) else
+                          "\n".join(p.get("text", "") for p in content or []))
+            continue
+        if role == "tool":
+            block = {"type": "tool_result", "tool_use_id": m.get("tool_call_id"), "content": content or ""}
+            if str(content or "").startswith("Error"):
+                block["is_error"] = True
+            if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list) \
+                    and all(b.get("type") == "tool_result" for b in out[-1]["content"]):
+                out[-1]["content"].append(block)  # parallel tool results go in one user message
+            else:
+                out.append({"role": "user", "content": [block]})
+            continue
+        if role == "assistant":
+            if m.get("x_anthropic"):  # the exact blocks Claude returned: replay them unchanged
+                out.append({"role": "assistant", "content": m["x_anthropic"]})
+                continue
+            blocks = [{"type": "text", "text": content}] if isinstance(content, str) and content.strip() else []
+            for tc in m.get("tool_calls") or []:
+                try:
+                    args = json.loads(tc["function"].get("arguments") or "{}")
+                except ValueError:
+                    args = {}
+                blocks.append({"type": "tool_use", "id": tc["id"], "name": tc["function"]["name"], "input": args})
+            if blocks:
+                out.append({"role": "assistant", "content": blocks})
+            continue
+        # user
+        if isinstance(content, str):
+            out.append({"role": "user", "content": content})
+            continue
+        blocks = []
+        for p in content or []:
+            t = p.get("type")
+            if t == "text":
+                blocks.append({"type": "text", "text": p["text"]})
+            elif t == "x_pdf":
+                blocks.append({"type": "document", "title": p["name"],
+                               "source": {"type": "base64", "media_type": "application/pdf", "data": p["data"]}})
+            elif t == "image_url":
+                url = p["image_url"]["url"]
+                mime, data = _data_url(url)
+                blocks.append({"type": "image", "source": {"type": "base64", "media_type": mime,
+                                                           "data": base64.b64encode(data).decode()}}
+                              if data is not None else {"type": "image", "source": {"type": "url", "url": url}})
+        # documents and images go before the text, as the Messages API recommends
+        blocks.sort(key=lambda b: b["type"] == "text")
+        out.append({"role": "user", "content": blocks})
+    return "\n\n".join(s for s in system if s), out
+
+
+def replay_blocks(blocks):
+    """Blocks to store for replay. After a mid-output fallback, the thinking / tool_use blocks that
+    appear before the last `fallback` block must be left out (the `fallback` block itself stays)."""
+    last = max((i for i, b in enumerate(blocks) if b.get("type") == "fallback"), default=-1)
+    keep = {"text", "fallback", "server_tool_use", "web_search_tool_result", "web_fetch_tool_result"}
+    return [b for i, b in enumerate(blocks) if i > last or b.get("type") in keep]
+
+
+def _anthropic_chat(key, model, info, body, write):
+    import anthropic
+    system, messages = to_anthropic(body["messages"])
+    params = {"model": model, "max_tokens": min(64000, info.get("max_output") or 64000), "messages": messages,
+              "cache_control": {"type": "ephemeral"}}  # automatic prompt caching: cheaper agent loops
+    if system:
+        params["system"] = system
+    if body.get("tools"):
+        params["tools"] = [{"name": t["function"]["name"], "description": t["function"].get("description", ""),
+                            "input_schema": t["function"].get("parameters") or {"type": "object", "properties": {}}}
+                           for t in body["tools"]]
+    levels, effort = info.get("reasoning_levels") or [], body.get("reasoning_effort")
+    if levels == ["off", "on"]:  # older models: manual extended thinking
+        if effort == "on":
+            params["thinking"] = {"type": "enabled", "budget_tokens": min(16000, params["max_tokens"] // 2)}
+    elif levels:
+        params["thinking"] = {"type": "adaptive", "display": "summarized"}
+        if effort in levels:
+            params["output_config"] = {"effort": effort}
+    client = anthropic.Anthropic(api_key=key)
+    if model in FALLBACK_MODELS:
+        stream = client.beta.messages.stream(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **params)
+    else:
+        stream = client.messages.stream(**params)
+    try:
+        with stream as s:
+            for ev in s:
+                if ev.type == "content_block_delta":
+                    if ev.delta.type == "thinking_delta" and ev.delta.thinking:
+                        write(_sse({"choices": [{"index": 0, "delta": {"reasoning_content": ev.delta.thinking}}]}))
+                    elif ev.delta.type == "text_delta":
+                        write(_sse({"choices": [{"index": 0, "delta": {"content": ev.delta.text}}]}))
+            final = s.get_final_message()
+    except anthropic.APIStatusError as e:
+        raise ProviderError(_short(e))
+    except anthropic.APIConnectionError as e:
+        raise ProviderError(f"Cannot reach the Anthropic API: {e}")
+
+    if final.stop_reason == "refusal":
+        cat = getattr(final.stop_details, "category", None) if final.stop_details else None
+        write(_sse({"x_refusal": cat or "unknown"}))
+    else:
+        last_fb = max((i for i, b in enumerate(final.content) if b.type == "fallback"), default=-1)
+        tool_uses = [b for i, b in enumerate(final.content) if i > last_fb and b.type == "tool_use"]
+        if tool_uses and final.stop_reason == "max_tokens":
+            write(_sse({"error": {"message": "The answer was cut off at the token limit before a tool call "
+                                             "was complete."}}))
+        elif tool_uses:  # sent at the end: a tool call only counts once the message is complete
+            write(_sse({"choices": [{"index": 0, "delta": {"tool_calls": [
+                {"index": i, "id": b.id, "type": "function",
+                 "function": {"name": b.name, "arguments": json.dumps(b.input, ensure_ascii=False)}}
+                for i, b in enumerate(tool_uses)]}}]}))
+        write(_sse({"x_anthropic": replay_blocks([b.model_dump(mode="json", exclude_none=True)
+                                                  for b in final.content])}))
+    u = final.usage
+    cached = u.cache_read_input_tokens or 0
+    write(_sse({"choices": [], "usage": {
+        "prompt_tokens": (u.input_tokens or 0) + cached + (u.cache_creation_input_tokens or 0),
+        "completion_tokens": u.output_tokens or 0, "prompt_tokens_details": {"cached_tokens": cached}}}))
+    write(b"data: [DONE]\n\n")
