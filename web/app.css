@@ -302,3 +302,5 @@ details.plain > summary svg { width: 15px; height: 15px; }
 .switch input:checked + span { background: var(--accent); }
 .switch input:checked + span::after { transform: translateX(12px); }
 #browserBtn.active { color: var(--accent); }
+.tool-image { margin: 8px 0 4px; }
+.tool-image img { display: block; max-width: min(420px, 100%); border-radius: 12px; border: 1px solid var(--border); }

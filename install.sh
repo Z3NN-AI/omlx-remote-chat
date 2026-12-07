@@ -27,6 +27,14 @@ else
   .venv/bin/python -m pip install --quiet -r requirements.txt
 fi
 
+# Image Playground helper (Swift). Optional: without it the app works, just without create_image.
+if command -v swiftc >/dev/null 2>&1; then
+  echo "→ Building the image helper…"
+  helper/build.sh >/dev/null 2>&1 && echo "  ✓ Image Playground helper ready" || echo "  (could not build the image helper; images will not be available)"
+else
+  echo "  (no Swift compiler: install the Xcode command line tools with xcode-select --install to create images)"
+fi
+
 echo "→ Building ${APP}…"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

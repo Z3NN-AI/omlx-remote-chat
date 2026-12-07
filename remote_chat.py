@@ -11,6 +11,7 @@ A small local server serves the UI (web/) and bridges it with oMLX:
   /local/chat        -> chat with a cloud provider (Claude, ChatGPT, DeepSeek, Gemini)
   /local/providers   -> cloud model lists and API key tests
   /local/browser     -> side browser (open / read pages)
+  /local/images      -> images with Apple's Image Playground (Swift helper)
   /local/translate   -> document translation jobs
 The UI opens in a native macOS window (pywebview). Every /api and /local request must carry
 the per-launch token, so other web pages cannot talk to this local server.
@@ -31,6 +32,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 
 import browser
+import images
 import providers
 import skills
 import translator
@@ -118,6 +120,7 @@ def public_config():
         "default_model": cfg.get("default_model"), "max_rounds": cfg.get("max_tool_rounds", 50),
         "default_workspace": str(workspace.DEFAULT_ROOT), "default_skills": str(skills.DEFAULT_ROOT),
         "file_tools": workspace.TOOLS, "skill_tools": skills.TOOLS, "languages": languages(),
+        "images": images.available(), "image_tools": images.TOOLS,
     }
 
 
@@ -230,8 +233,9 @@ class Handler(BaseHTTPRequestHandler):
     def route(self, method):
         url = urlsplit(self.path)
         path, q = url.path, {k: v[0] for k, v in parse_qs(url.query).items()}
-        if path.startswith(("/api/", "/local/")) and not secrets.compare_digest(
-                self.headers.get("X-Token", ""), TOKEN):
+        # <img> tags cannot send headers, so /local/image takes the token in the URL
+        token = q.get("t", "") if path == "/local/image" else self.headers.get("X-Token", "")
+        if path.startswith(("/api/", "/local/")) and not secrets.compare_digest(token, TOKEN):
             return self.send_json({"error": {"message": "forbidden"}}, 403)
         if path.startswith("/api/"):
             return self.proxy(method, self.path[4:])
@@ -266,6 +270,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(json.loads(STATE.read_text()) if STATE.exists() else {})
         if path == "/local/start" and method == "POST":
             return self.send_json(start_omlx())
+        if path == "/local/images/run" and method == "POST":
+            req = self.json_body()
+            return self.send_json({"result": images.run(req.get("root"), req.get("args") or {})})
+        if path == "/local/image":  # show an image the model created (image files only)
+            p = Path(q.get("path", ""))
+            if not p.is_absolute() or p.suffix.lower() not in images.IMAGE_EXT or not p.is_file():
+                return self.send_json({"error": {"message": "not found"}}, 404)
+            data = p.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", mimetypes.guess_type(p.name)[0] or "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return None
         if path == "/local/files" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": workspace.run(req.get("root"), req.get("name"), req.get("args") or {})})

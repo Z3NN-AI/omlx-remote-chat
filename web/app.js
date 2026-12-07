@@ -217,11 +217,13 @@ const toolNames = list => new Set((list || []).map(x => x.function.name));
 const isFileTool = name => toolNames(S.cfg.file_tools).has(name);
 const isSkillTool = name => toolNames(S.cfg.skill_tools).has(name);
 const isBrowserTool = name => toolNames(S.cfg.browser_tools).has(name);
+const isImageTool = name => toolNames(S.cfg.image_tools).has(name);
 
 function activeTools(prefs = S.prefs) {
   const up = omlxUp();   // web search and MCP tools run on the oMLX server
   const tools = prefs.web && up ? [...WEB_TOOLS] : [];
   if (prefs.files) tools.push(...(S.cfg.file_tools || []));
+  if (prefs.files && S.cfg.images) tools.push(...(S.cfg.image_tools || []));   // saved in the workspace
   if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
   if (prefs.mcp && up) tools.push(...S.mcpTools.filter(x => !(prefs.web && WEB_ROUTES[x.function.name])));
   if (S.cfg.browser && (prefs.web || S.browser.open)) tools.push(...(S.cfg.browser_tools || []));
@@ -507,6 +509,16 @@ function toolEl(tc, result, running) {
     + `<code class="args">${esc(args)}</code>${icon('chevron-down', 'chev')}</summary><pre class="tool-body"></pre>`;
   $('.tool-body', d).textContent = result ?? t('tool.running');
   if (typeof result === 'string' && result.startsWith('Error')) d.classList.add('err');
+  // an image made with Image Playground is shown under its tool call
+  const img = isImageTool(tc.function.name) && typeof result === 'string' && result.match(/\(full path: (.+?\.png)\)/);
+  if (img) {
+    const wrap = document.createElement('div');
+    wrap.className = 'tool-image';
+    wrap.innerHTML = `<img src="/local/image?t=${encodeURIComponent(TOKEN)}&path=${encodeURIComponent(img[1])}" alt="" loading="lazy">`;
+    const frag = document.createDocumentFragment();
+    frag.append(d, wrap);
+    return frag;
+  }
   return d;
 }
 
@@ -881,6 +893,7 @@ async function runTool(tc, run) {
     if (!toolNames(run.tools).has(name)) content = `Error: the tool ${name} is not available. Use only the tools you were given.`;
     else if (isFileTool(name)) content = (await local('/files', { root: run.prefs.workspace, name, args })).result;
     else if (isSkillTool(name)) content = (await local('/skills/run', { root: run.prefs.skillsDir, name, args })).result;
+    else if (isImageTool(name)) content = (await local('/images/run', { root: run.prefs.workspace, args })).result;
     else if (isBrowserTool(name)) { content = (await local('/browser/tool', { name, args })).result; pollBrowser(); }
     else {
       const route = run.prefs.web ? WEB_ROUTES[name] : null;
