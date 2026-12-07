@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+"""oMLX Remote Chat — desktop client for an oMLX server (https://github.com/jundot/omlx).
+
+A small local server serves the UI (web/) and bridges it with oMLX:
+  /api/...           -> forwarded to oMLX with the API key (streaming)
+  /local/config      -> connection settings (GET / POST) and connection test
+  /local/state       -> conversations and preferences
+  /local/start       -> start oMLX on the server machine over SSH
+  /local/files       -> workspace file tools for the model
+  /local/skills      -> skills (list / save / delete / tools for the model)
+  /local/translate   -> document translation jobs
+The UI opens in a native macOS window (pywebview). Every /api and /local request must carry
+the per-launch token, so other web pages cannot talk to this local server.
+"""
+import json
+import mimetypes
+import os
+import secrets
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+
+import skills
+import translator
+import workspace
+
+APP_NAME = "oMLX Remote Chat"
+VERSION = "1.0.0"
+HERE = Path(__file__).resolve().parent
+WEB = HERE / "web"
+DATA = Path.home() / "Library" / "Application Support" / APP_NAME
+CONFIG = DATA / "config.json"
+STATE = DATA / "state.json"
+TOKEN = secrets.token_urlsafe(24)
+
+cfg = {}
+omlx = None
+_lock = threading.Lock()
+
+
+# ---------- configuration ----------
+def migrate_legacy():
+    """Carry over data from the first private version ("oMLX Chat")."""
+    old = DATA.parent / "oMLX Chat"
+    if old.is_dir() and not DATA.exists():
+        old.rename(DATA)
+    if (DATA / "estado.json").exists() and not STATE.exists():
+        (DATA / "estado.json").rename(STATE)
+    legacy = HERE / "config.json"
+    if legacy.exists() and not CONFIG.exists():
+        c = json.loads(legacy.read_text())
+        save_config({"url": c.get("url"), "api_key": c.get("api_key"), "ssh_host": c.get("ssh_host"),
+                     "ssh_user": c.get("ssh_user"), "ssh_password": c.get("ssh_password"),
+                     "default_model": c.get("modelo_por_defecto"),
+                     "max_tool_rounds": c.get("max_rondas_herramientas", 50)})
+
+
+def save_config(new):
+    DATA.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG.with_suffix(".tmp")
+    tmp.write_text(json.dumps({k: v for k, v in new.items() if v not in (None, "")}, indent=2))
+    tmp.chmod(0o600)  # it contains the API key and, optionally, the SSH password
+    tmp.replace(CONFIG)
+    load_config()
+
+
+def load_config():
+    global cfg, omlx
+    cfg = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+    if omlx:
+        omlx.close()
+    omlx = make_client(cfg.get("url"), cfg.get("api_key")) if cfg.get("url") else None
+
+
+def make_client(url, key):
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    return httpx.Client(base_url=url.rstrip("/"), headers=headers, timeout=httpx.Timeout(30.0, read=900.0))
+
+
+def public_config():
+    return {
+        "configured": bool(omlx), "version": VERSION, "url": cfg.get("url", ""),
+        "has_api_key": bool(cfg.get("api_key")), "ssh_host": cfg.get("ssh_host", ""),
+        "ssh_user": cfg.get("ssh_user", ""), "has_ssh_password": bool(cfg.get("ssh_password")),
+        "default_model": cfg.get("default_model"), "max_rounds": cfg.get("max_tool_rounds", 50),
+        "default_workspace": str(workspace.DEFAULT_ROOT), "default_skills": str(skills.DEFAULT_ROOT),
+        "file_tools": workspace.TOOLS, "skill_tools": skills.TOOLS, "languages": languages(),
+    }
+
+
+def languages():
+    out = []
+    for f in sorted((WEB / "lang").glob("*.json")):
+        try:
+            out.append({"code": f.stem, "name": json.loads(f.read_text()).get("_name", f.stem)})
+        except ValueError:
+            pass
+    return out
+
+
+def test_connection(url, key):
+    try:
+        with make_client(url, key) as c:
+            r = c.get("/v1/models", timeout=8)
+        if r.status_code == 200:
+            return {"ok": True, "models": len(r.json().get("data", []))}
+        return {"ok": False, "error": "auth" if r.status_code in (401, 403) else f"HTTP {r.status_code}"}
+    except (httpx.HTTPError, ValueError) as e:
+        return {"ok": False, "error": "unreachable", "detail": str(e)}
+
+
+# ---------- server start over SSH ----------
+def healthy():
+    try:
+        return bool(omlx) and omlx.get("/health", timeout=5).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def start_omlx():
+    if healthy():
+        return {"ok": True, "code": "already"}
+    if not cfg.get("ssh_host") or not cfg.get("ssh_user"):
+        return {"ok": False, "code": "no_ssh"}
+    cmd = ["ssh", "-n", "-T", "-o", "ConnectTimeout=15"]
+    env = os.environ.copy()
+    env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + env.get("PATH", "/usr/bin:/bin")
+    if cfg.get("ssh_password"):
+        # Password auth via sshpass. Public-key auth is skipped: on some setups it hangs waiting for an agent.
+        cmd = ["sshpass", "-e"] + cmd + ["-o", "PreferredAuthentications=password,keyboard-interactive",
+                                         "-o", "PubkeyAuthentication=no"]
+        env["SSHPASS"] = cfg["ssh_password"]
+    else:
+        cmd += ["-o", "BatchMode=yes"]
+    cmd += [f"{cfg['ssh_user']}@{cfg['ssh_host']}", "open -a oMLX || ~/.omlx/bin/omlx start"]
+    try:
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
+    except FileNotFoundError:
+        return {"ok": False, "code": "no_sshpass"}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "code": "ssh_failed", "detail": "timeout"}
+    if r.returncode != 0:
+        return {"ok": False, "code": "ssh_failed", "detail": (r.stderr or r.stdout).strip()[:300]}
+    for _ in range(90):
+        if healthy():
+            return {"ok": True, "code": "started"}
+        time.sleep(1)
+    return {"ok": False, "code": "timeout"}
+
+
+# ---------- HTTP ----------
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.route("GET")
+
+    def do_POST(self):
+        self.route("POST")
+
+    def do_DELETE(self):
+        self.route("DELETE")
+
+    def body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(n) if n else b""
+
+    def json_body(self):
+        return json.loads(self.body() or b"{}")
+
+    def send_json(self, obj, status=200):
+        data = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def route(self, method):
+        url = urlsplit(self.path)
+        path, q = url.path, {k: v[0] for k, v in parse_qs(url.query).items()}
+        if path.startswith(("/api/", "/local/")) and not secrets.compare_digest(
+                self.headers.get("X-Token", ""), TOKEN):
+            return self.send_json({"error": {"message": "forbidden"}}, 403)
+        if path.startswith("/api/"):
+            return self.proxy(method, self.path[4:])
+        if path == "/local/config":
+            if method == "POST":
+                new = self.json_body()
+                merged = {**cfg, **{k: v for k, v in new.items() if v is not None}}
+                for secret in ("api_key", "ssh_password"):  # empty = keep the saved one; "-" = remove it
+                    if new.get(secret) == "":
+                        merged[secret] = cfg.get(secret)
+                    elif new.get(secret) == "-":
+                        merged[secret] = None
+                with _lock:
+                    save_config(merged)
+            return self.send_json(public_config())
+        if path == "/local/test" and method == "POST":
+            req = self.json_body()
+            return self.send_json(test_connection(req.get("url", ""), req.get("api_key") or cfg.get("api_key")))
+        if path == "/local/state":
+            if method == "POST":
+                DATA.mkdir(parents=True, exist_ok=True)
+                tmp = STATE.with_suffix(".tmp")
+                tmp.write_bytes(self.body())
+                tmp.replace(STATE)
+                return self.send_json({"ok": True})
+            return self.send_json(json.loads(STATE.read_text()) if STATE.exists() else {})
+        if path == "/local/start" and method == "POST":
+            return self.send_json(start_omlx())
+        if path == "/local/files" and method == "POST":
+            req = self.json_body()
+            return self.send_json({"result": workspace.run(req.get("root"), req.get("name"), req.get("args") or {})})
+        if path.startswith("/local/skills"):
+            return self.skills(method, path)
+        if path == "/local/choose-folder" and method == "POST":
+            return self.send_json({"path": choose_folder()})
+        if path == "/local/open-folder" and method == "POST":
+            folder = Path(self.json_body().get("path") or workspace.DEFAULT_ROOT).expanduser()
+            folder.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["open", str(folder)])
+            return self.send_json({"ok": True})
+        if path.startswith("/local/translate"):
+            return self.translate(method, path, q)
+        if path.startswith(("/api/", "/local/")):
+            return self.send_json({"error": {"message": "not found"}}, 404)
+        self.static(path)
+
+    def skills(self, method, path):
+        req = self.json_body() if method == "POST" else {}
+        try:
+            if path == "/local/skills/run":
+                return self.send_json({"result": skills.run(req.get("root"), req.get("name"), req.get("args") or {})})
+            if path == "/local/skills/save":
+                folder = skills.save(req.get("root"), req["name"], req.get("description", ""), req.get("body", ""),
+                                     req.get("original"))
+                return self.send_json({"ok": True, "folder": folder})
+            if path == "/local/skills/delete":
+                skills.delete(req.get("root"), req["folder"])
+                return self.send_json({"ok": True})
+            root = parse_qs(urlsplit(self.path).query).get("root", [None])[0]
+            return self.send_json({"skills": skills.list_skills(root)})
+        except (OSError, ValueError, KeyError) as e:
+            return self.send_json({"error": {"message": str(e)}}, 400)
+
+    def translate(self, method, path, q):
+        parts = path.strip("/").split("/")  # local, translate, [id | open | reveal], [cancel]
+        if method == "POST" and len(parts) == 2:
+            if not omlx:
+                return self.send_json({"error": {"message": "not configured"}}, 503)
+            job = translator.start(self.body(), q["name"], q.get("lang") or "English", q.get("fmt", "pdf"),
+                                   q["model"], json.loads(q.get("extra") or "{}"), omlx)
+            return self.send_json(job.info())
+        if method == "POST" and len(parts) == 4 and parts[3] == "cancel" and parts[2] in translator.JOBS:
+            job = translator.JOBS[parts[2]]
+            job.cancel = True
+            job.phase = "cancelling"
+            return self.send_json({"ok": True})
+        if method == "POST" and len(parts) == 3 and parts[2] in ("open", "reveal"):
+            if q.get("path") not in translator.outputs():  # only files produced by the translator
+                return self.send_json({"error": {"message": "unknown file"}}, 403)
+            subprocess.run(["open", "-R", q["path"]] if parts[2] == "reveal" else ["open", q["path"]])
+            return self.send_json({"ok": True})
+        jobs = sorted(translator.JOBS.values(), key=lambda j: -j.started)
+        return self.send_json([j.info() for j in jobs])
+
+    def static(self, path):
+        f = (WEB / (path.lstrip("/") or "index.html")).resolve()
+        if not f.is_relative_to(WEB) or not f.is_file():
+            return self.send_json({"error": "not found"}, 404)
+        data = f.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", mimetypes.guess_type(f.name)[0] or "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def proxy(self, method, path):
+        if not omlx:
+            return self.send_json({"error": {"message": "not configured"}}, 503)
+        headers = {"Content-Type": self.headers.get("Content-Type", "application/json")}
+        try:
+            with omlx.stream(method, path, content=self.body(), headers=headers) as r:
+                # HTTP/1.0 without Content-Length: the body ends when the connection closes (allows streaming).
+                self.send_response(r.status_code)
+                self.send_header("Content-Type", r.headers.get("content-type", "application/json"))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                for chunk in r.iter_raw():
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the UI cancelled (stop button): leaving the block closes the connection to oMLX
+        except httpx.HTTPError as e:
+            try:
+                self.send_json({"error": {"message": f"Cannot reach oMLX: {e}"}}, 502)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+
+def choose_folder():
+    """Native macOS folder picker (None if cancelled)."""
+    try:
+        import webview
+        if webview.windows:
+            kind = getattr(getattr(webview, "FileDialog", None), "FOLDER", None) or webview.FOLDER_DIALOG
+            res = webview.windows[0].create_file_dialog(kind)
+            return res[0] if res else None
+    except Exception:
+        pass
+    r = subprocess.run(["osascript", "-e", "POSIX path of (choose folder)"], capture_output=True, text=True)
+    return r.stdout.strip() or None
+
+
+def dock_identity():
+    """Show the app name and icon in the Dock (otherwise macOS shows 'Python')."""
+    try:
+        from AppKit import NSApplication, NSImage
+        from Foundation import NSBundle
+        NSBundle.mainBundle().infoDictionary()["CFBundleName"] = APP_NAME
+        icon = HERE / "assets" / "AppIcon.icns"
+        if icon.exists():
+            NSApplication.sharedApplication().setApplicationIconImage_(NSImage.alloc().initWithContentsOfFile_(str(icon)))
+    except Exception:
+        pass  # cosmetic only
+
+
+def main():
+    migrate_legacy()
+    load_config()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/?t={TOKEN}"
+    if "--browser" in sys.argv:
+        import webbrowser
+        webbrowser.open(url)
+        print(f"{APP_NAME} running at {url}  (Ctrl+C to quit)")
+        try:
+            threading.Event().wait()
+        except KeyboardInterrupt:
+            return
+    import webview
+    dock_identity()
+    webview.create_window(APP_NAME, url, width=1280, height=860, min_size=(820, 560), background_color="#0f1115")
+    webview.start()
+
+
+if __name__ == "__main__":
+    main()

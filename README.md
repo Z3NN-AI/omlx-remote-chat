@@ -1,0 +1,89 @@
+<p align="center"><img src="assets/icon-256.png" width="128" alt=""></p>
+
+# oMLX Remote Chat
+
+**A native macOS chat client for an [oMLX](https://github.com/jundot/omlx) server running on another Mac on your network.**
+
+> Unofficial community project. It is not affiliated with or endorsed by the oMLX project.
+
+[Español](README.es.md)
+
+Run your models on a Mac mini / Mac Studio with oMLX and use them from your laptop as if they were local: chat, images, files, MCP tools, web search, model management, document translation and agents that write files for you.
+
+## Features
+
+- **Chat** with streaming, Markdown, code highlighting, visible thinking and per-message stats (tokens/s, time to first token, cache hits).
+- **Thinking level** per model (off / auto / low / medium / high…), the same mapping as the oMLX web chat, plus an optional thinking token budget.
+- **Images and files**: drag, paste or attach. Images go to vision models; PDF, DOCX, PPTX, TXT and MD are converted on the server; other text files are inlined.
+- **Tools**: the MCP servers configured in oMLX, and oMLX's built-in web search and page fetch.
+- **Workspace files**: the model can create folders and Markdown files in a folder you choose. It cannot touch anything outside it, and deleted files go to the Trash. Great for building notes or a knowledge base for RAG.
+- **Skills** (Claude-style): folders with a `SKILL.md` file. The model sees their names and descriptions, loads the one that matches the task and can create new ones when you ask it to.
+- **Several tasks at once**: every conversation runs independently, so you can keep a long research task going while you chat in another one (oMLX batches concurrent requests).
+- **Model management**: load and unload models, see memory use, and search and download MLX models from Hugging Face onto the server.
+- **Document translation**: translate a PDF or EPUB into any language and get a PDF and/or EPUB back, with images, table of contents and quality checks (detects stray Chinese/Japanese/Korean characters and missing text, and retries).
+- **Start oMLX remotely** over SSH when the server Mac is on but oMLX is not running.
+- **English and Spanish** interface; adding a language is a single JSON file.
+
+## Requirements
+
+- A Mac running oMLX, reachable on your network (for example `http://192.168.1.10:8000`).
+- On the computer where you run this client: macOS 12 or newer and Python 3.10+ (or [uv](https://docs.astral.sh/uv/)).
+- Optional, to start oMLX remotely: SSH access to the server (Remote Login enabled). SSH keys are recommended; password login needs `sshpass` (`brew install sshpass`).
+
+## Install
+
+```bash
+git clone https://github.com/Z3NN-AI/omlx-remote-chat.git
+cd omlx-remote-chat
+./install.sh
+```
+
+The installer creates a virtual environment inside the folder and adds **oMLX Remote Chat.app** to `~/Applications`. Open it, enter your server address and API key (you'll find it in the oMLX admin panel), press **Test connection** and **Save**.
+
+You can also run it without the app bundle: `.venv/bin/python remote_chat.py` (add `--browser` to use your web browser instead of a native window).
+
+## Where your data lives
+
+| What | Where |
+|---|---|
+| Connection settings (URL, API key, optional SSH password, file readable only by you) | `~/Library/Application Support/oMLX Remote Chat/config.json` |
+| Conversations and preferences | `~/Library/Application Support/oMLX Remote Chat/state.json` |
+| Workspace for the model's files (configurable) | `~/Documents/oMLX Remote Chat/Workspace` |
+| Skills (configurable) | `~/Documents/oMLX Remote Chat/Skills` |
+| Translations | `~/Downloads` |
+
+Nothing is sent anywhere except to your oMLX server.
+
+## Skills
+
+A skill is a folder with a `SKILL.md` file:
+
+```markdown
+---
+name: research-note
+description: Research a topic on the web and save a structured Markdown note. Use it when the user asks to research or document something.
+---
+
+1. Search the web with several wordings…
+2. …
+```
+
+Only the name and description are added to the system prompt. The model calls `load_skill` to read the instructions when a task matches, `read_skill_file` to read extra files in the folder (templates, examples), and `create_skill` when you ask it to save a way of working. Manage them from **Skills** in the sidebar, or edit the folders directly. An example skill is copied the first time.
+
+## Adding a language
+
+1. Copy `web/lang/en.json` to `web/lang/<code>.json` (for example `fr.json`).
+2. Translate the values (keep the keys and the `{placeholders}`) and set `"_name"` to the language's own name.
+3. Restart the app and choose it in **Settings → Language**. Missing keys fall back to English.
+
+Pull requests with new languages are welcome.
+
+## Security notes
+
+- The local server listens only on `127.0.0.1` and requires a random token created at every launch, so other web pages cannot use it.
+- The model's file tools are confined to the workspace folder; deletions go to the Trash.
+- Text from web pages and files is passed to the model as data; still, review what agents do with your files.
+
+## License
+
+[GNU AGPL-3.0](LICENSE). It uses PyMuPDF (AGPL-3.0) for document translation. Third-party components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,0 +1,6 @@
+httpx>=0.27
+pywebview>=5.0
+pymupdf>=1.24
+pymupdf4llm>=0.0.17
+markdown>=3.5
+pyobjc-framework-Cocoa>=10.0

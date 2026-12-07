@@ -1,0 +1,89 @@
+<p align="center"><img src="assets/icon-256.png" width="128" alt=""></p>
+
+# oMLX Remote Chat
+
+**Cliente de chat nativo para macOS que se conecta a un servidor [oMLX](https://github.com/jundot/omlx) que corre en otro Mac de tu red.**
+
+> Proyecto comunitario no oficial. No está afiliado ni respaldado por el proyecto oMLX.
+
+[English](README.md)
+
+Ejecuta tus modelos en un Mac mini / Mac Studio con oMLX y úsalos desde el portátil como si fueran locales: chat, imágenes, archivos, herramientas MCP, búsqueda web, gestión de modelos, traducción de documentos y agentes que te escriben archivos.
+
+## Funciones
+
+- **Chat** en streaming, con Markdown, resaltado de código, pensamiento visible y estadísticas por mensaje (tokens/s, tiempo al primer token, caché).
+- **Nivel de pensamiento** por modelo (no / auto / bajo / medio / alto…), con la misma lógica que el chat web de oMLX, y un límite opcional de tokens de pensamiento.
+- **Imágenes y archivos**: arrastra, pega o adjunta. Las imágenes van a los modelos de visión; PDF, DOCX, PPTX, TXT y MD se convierten en el servidor; otros archivos de texto se incluyen tal cual.
+- **Herramientas**: los servidores MCP configurados en oMLX, y la búsqueda web y lectura de páginas integradas en oMLX.
+- **Archivos en una carpeta de trabajo**: el modelo puede crear carpetas y archivos Markdown en la carpeta que elijas. No puede tocar nada fuera de ella y lo que borra va a la Papelera. Ideal para crear fichas o una base de conocimiento para un RAG.
+- **Skills** (al estilo de Claude): carpetas con un archivo `SKILL.md`. El modelo ve sus nombres y descripciones, carga la que encaja con la tarea y puede crear skills nuevas si se lo pides.
+- **Varias tareas a la vez**: cada conversación trabaja por su cuenta, así que puedes tener una investigación larga en marcha mientras chateas en otra (oMLX procesa en lote las peticiones simultáneas).
+- **Gestión de modelos**: cargar y liberar modelos, ver la memoria, y buscar y descargar modelos MLX de Hugging Face en el servidor.
+- **Traducción de documentos**: traduce un PDF o EPUB a cualquier idioma y recibe un PDF y/o EPUB con imágenes, índice y controles de calidad (detecta caracteres chinos/japoneses/coreanos colados y texto que falta, y reintenta).
+- **Arrancar oMLX a distancia** por SSH cuando el Mac servidor está encendido pero oMLX no está en marcha.
+- Interfaz en **inglés y español**; añadir un idioma es añadir un archivo JSON.
+
+## Requisitos
+
+- Un Mac con oMLX accesible en tu red (por ejemplo `http://192.168.1.10:8000`).
+- En el ordenador donde uses este cliente: macOS 12 o posterior y Python 3.10+ (o [uv](https://docs.astral.sh/uv/)).
+- Opcional, para arrancar oMLX a distancia: acceso SSH al servidor (Sesión remota activada). Se recomiendan claves SSH; con contraseña hace falta `sshpass` (`brew install sshpass`).
+
+## Instalación
+
+```bash
+git clone https://github.com/Z3NN-AI/omlx-remote-chat.git
+cd omlx-remote-chat
+./install.sh
+```
+
+El instalador crea un entorno virtual dentro de la carpeta y añade **oMLX Remote Chat.app** a `~/Applications`. Ábrelo, escribe la dirección del servidor y la API key (está en el panel de administración de oMLX), pulsa **Probar conexión** y **Guardar**.
+
+También puedes lanzarlo sin la app: `.venv/bin/python remote_chat.py` (añade `--browser` para usar el navegador en lugar de una ventana nativa).
+
+## Dónde se guardan tus datos
+
+| Qué | Dónde |
+|---|---|
+| Conexión (URL, API key, contraseña SSH opcional; archivo que solo tú puedes leer) | `~/Library/Application Support/oMLX Remote Chat/config.json` |
+| Conversaciones y preferencias | `~/Library/Application Support/oMLX Remote Chat/state.json` |
+| Carpeta de trabajo del modelo (configurable) | `~/Documents/oMLX Remote Chat/Workspace` |
+| Skills (configurable) | `~/Documents/oMLX Remote Chat/Skills` |
+| Traducciones | `~/Descargas` |
+
+No se envía nada a ningún sitio salvo a tu servidor oMLX.
+
+## Skills
+
+Una skill es una carpeta con un archivo `SKILL.md`:
+
+```markdown
+---
+name: ficha-de-investigacion
+description: Investiga un tema en la web y guarda una nota Markdown estructurada. Úsala cuando el usuario pida investigar o documentar algo.
+---
+
+1. Busca en la web con varias formulaciones…
+2. …
+```
+
+Al prompt de sistema solo se añaden el nombre y la descripción. El modelo llama a `load_skill` para leer las instrucciones cuando una tarea encaja, a `read_skill_file` para leer otros archivos de la carpeta (plantillas, ejemplos) y a `create_skill` cuando le pides que guarde una forma de trabajar. Se gestionan desde **Skills** en la barra lateral o editando las carpetas directamente. La primera vez se copia una skill de ejemplo.
+
+## Añadir un idioma
+
+1. Copia `web/lang/en.json` como `web/lang/<código>.json` (por ejemplo `fr.json`).
+2. Traduce los valores (sin tocar las claves ni los `{marcadores}`) y pon en `"_name"` el nombre del idioma en ese idioma.
+3. Reinicia la app y elígelo en **Ajustes → Idioma**. Lo que falte se muestra en inglés.
+
+Se agradecen pull requests con idiomas nuevos.
+
+## Seguridad
+
+- El servidor local solo escucha en `127.0.0.1` y exige un token aleatorio creado en cada arranque, así que otras páginas web no pueden usarlo.
+- Las herramientas de archivos del modelo están limitadas a la carpeta de trabajo; lo borrado va a la Papelera.
+- El texto de páginas web y archivos se pasa al modelo como datos; aun así, revisa lo que hacen los agentes con tus archivos.
+
+## Licencia
+
+[GNU AGPL-3.0](LICENSE). Usa PyMuPDF (AGPL-3.0) para la traducción de documentos. Los componentes de terceros están en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

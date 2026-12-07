@@ -1,0 +1,57 @@
+#!/bin/bash
+# oMLX Remote Chat installer for macOS.
+# Creates a Python virtual environment in this folder, installs the dependencies and
+# builds "oMLX Remote Chat.app" in ~/Applications pointing at this folder.
+set -euo pipefail
+cd "$(dirname "$0")"
+DIR="$(pwd)"
+APP="$HOME/Applications/oMLX Remote Chat.app"
+
+if [ "$(uname)" != "Darwin" ]; then echo "oMLX Remote Chat only runs on macOS."; exit 1; fi
+
+if command -v uv >/dev/null 2>&1; then
+  echo "→ Creating the virtual environment with uv…"
+  uv venv --quiet --allow-existing .venv
+  uv pip install --quiet --python .venv/bin/python -r requirements.txt
+else
+  PY="$(command -v python3 || true)"
+  if [ -z "$PY" ] || ! "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+    echo "Python 3.10 or newer is required (brew install python, or install uv)."; exit 1
+  fi
+  echo "→ Creating the virtual environment…"
+  "$PY" -m venv .venv
+  .venv/bin/python -m pip install --quiet --upgrade pip
+  .venv/bin/python -m pip install --quiet -r requirements.txt
+fi
+
+echo "→ Building ${APP}…"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cat > "$APP/Contents/MacOS/oMLX Remote Chat" <<LAUNCH
+#!/bin/sh
+# If you move the oMLX Remote Chat folder, run install.sh again.
+exec "$DIR/.venv/bin/python" "$DIR/remote_chat.py"
+LAUNCH
+chmod +x "$APP/Contents/MacOS/oMLX Remote Chat"
+cat > "$APP/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>oMLX Remote Chat</string>
+  <key>CFBundleDisplayName</key><string>oMLX Remote Chat</string>
+  <key>CFBundleIdentifier</key><string>io.github.omlx-remote-chat</string>
+  <key>CFBundleVersion</key><string>1.0.0</string>
+  <key>CFBundleShortVersionString</key><string>1.0.0</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleExecutable</key><string>oMLX Remote Chat</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+touch "$APP"
+
+echo "✓ Installed. Open “oMLX Remote Chat” from ~/Applications (or Spotlight)."

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>oMLX Remote Chat</title>
+  <link rel="icon" href="logo.svg">
+  <link rel="stylesheet" href="vendor/hljs-github-dark.min.css">
+  <link rel="stylesheet" href="app.css">
+  <script src="vendor/marked.umd.js"></script>
+  <script src="vendor/purify.min.js"></script>
+  <script src="vendor/highlight.min.js"></script>
+  <script src="vendor/lucide.min.js"></script>
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="brand"><img src="logo.svg" alt=""><span>oMLX Remote Chat</span></div>
+    <button id="newChat" class="btn btn-primary"><i data-lucide="square-pen"></i> <span data-i18n="side.newChat"></span></button>
+    <div class="side-label" data-i18n="side.chats"></div>
+    <div id="chatList"></div>
+    <div class="side-footer">
+      <div id="serverStatus" class="server">
+        <div class="server-row"><span class="dot"></span><span class="txt" data-i18n="server.connecting"></span></div>
+        <div class="mem"><div class="mem-fill"></div></div>
+        <div class="mem-txt"></div>
+      </div>
+      <button id="startServer" class="btn hidden"><i data-lucide="power"></i> <span data-i18n="server.start"></span></button>
+      <button id="openTranslate" class="btn"><i data-lucide="languages"></i> <span data-i18n="side.translate"></span></button>
+      <div id="trMini" class="tr-mini hidden"></div>
+      <button id="openSkills" class="btn"><i data-lucide="sparkles"></i> <span data-i18n="side.skills"></span></button>
+      <button id="openModels" class="btn"><i data-lucide="boxes"></i> <span data-i18n="side.models"></span></button>
+      <div class="unofficial" data-i18n="side.unofficial"></div>
+    </div>
+  </aside>
+
+  <main>
+    <header id="topbar">
+      <div class="model-picker">
+        <button id="modelBtn" class="model-btn"></button>
+        <div id="modelMenu" class="menu hidden">
+          <input id="modelSearch" data-i18n-ph="model.search" autocomplete="off">
+          <div id="modelList"></div>
+        </div>
+      </div>
+      <button id="loadBtn" class="btn btn-small hidden"></button>
+      <div id="thinkCtl" class="think-ctl"></div>
+      <div class="spacer"></div>
+      <button id="filesBtn" class="chip"><i data-lucide="folder-open"></i><span data-i18n="chip.files"></span></button>
+      <button id="skillsBtn" class="chip" data-i18n-title="chip.skillsTitle"><i data-lucide="sparkles"></i><span data-i18n="chip.skills"></span></button>
+      <button id="mcpBtn" class="chip" data-i18n-title="chip.mcpTitle"><i data-lucide="plug"></i><span>MCP</span></button>
+      <button id="webBtn" class="chip" data-i18n-title="chip.webTitle"><i data-lucide="globe"></i><span data-i18n="chip.web"></span></button>
+      <button id="settingsBtn" class="icon-btn" data-i18n-title="settings.title"><i data-lucide="settings-2"></i></button>
+    </header>
+
+    <section id="messages"></section>
+
+    <footer id="composerWrap">
+      <div id="composer">
+        <div id="attachRow"></div>
+        <textarea id="input" rows="1" data-i18n-ph="composer.placeholder"></textarea>
+        <div class="composer-bar">
+          <button id="attachBtn" class="icon-btn" data-i18n-title="composer.attach"><i data-lucide="paperclip"></i></button>
+          <input type="file" id="fileInput" multiple hidden>
+          <span class="hint" data-i18n="composer.hint"></span>
+          <button id="sendBtn" class="send-btn"><i data-lucide="arrow-up"></i></button>
+        </div>
+      </div>
+    </footer>
+  </main>
+</div>
+
+<div id="dropOverlay" class="hidden"><div><i data-lucide="file-up"></i><p data-i18n="composer.drop"></p></div></div>
+<div id="modal" class="hidden">
+  <div class="modal-card">
+    <div class="modal-head"><h2 id="modalTitle"></h2><button id="modalClose" class="icon-btn"><i data-lucide="x"></i></button></div>
+    <div id="modalBody"></div>
+  </div>
+</div>
+<div id="toasts"></div>
+<script src="app.js"></script>
+</body>
+</html>

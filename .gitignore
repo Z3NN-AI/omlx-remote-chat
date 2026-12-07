@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+*.app/
+# local, private files (never publish them)
+config.json
+omlx_chat.py
+omlx
+omlx_app.py
+.historial
