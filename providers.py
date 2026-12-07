@@ -1,4 +1,5 @@
-"""Cloud providers: Anthropic (Claude), OpenAI (ChatGPT), DeepSeek and Google Gemini.
+"""Other model providers: Anthropic (Claude), OpenAI (ChatGPT), DeepSeek, Google Gemini and Apple's
+own models through `fm serve` (Apple Foundation Models, free, no key).
 
 The UI always speaks the OpenAI chat-completions format (the same as oMLX). OpenAI, DeepSeek
 and Gemini accept it directly, so their requests are forwarded as they are. Claude is called
@@ -25,7 +26,10 @@ PROVIDERS = {
                  "keys_url": "https://platform.deepseek.com/api_keys"},
     "gemini": {"name": "Gemini (Google)", "base": "https://generativelanguage.googleapis.com/v1beta/openai",
                "keys_url": "https://aistudio.google.com/apikey"},
+    # `fm serve` (macOS 26+): system = the model inside the Mac, pcc = Apple's Private Cloud Compute.
+    "apple": {"name": "Apple (fm serve)", "base": "http://127.0.0.1:1976/v1", "keys_url": "", "local": True},
 }
+APPLE_LABELS = {"system": "Apple · on this Mac (system)", "pcc": "Apple · Private Cloud Compute (pcc)"}
 # Claude models that get the server-side refusal fallback (another model continues if one declines).
 FALLBACK_MODELS = {"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"}
 OPENAI_STD = {"model", "messages", "stream", "stream_options", "tools", "reasoning_effort"}
@@ -90,11 +94,17 @@ _SKIP = re.compile(r"audio|realtime|tts|transcri|image|embed|search|moderation|i
                    r"|imagen|veo|aqa|live|learnlm|gemma|computer|deep-research")
 
 
+def _auth(provider, key):
+    return {} if PROVIDERS[provider].get("local") else {"Authorization": f"Bearer {key}"}
+
+
 def _openai_like_models(provider, key):
     base = PROVIDERS[provider]["base"]
     try:
-        r = httpx.get(f"{base}/models", headers={"Authorization": f"Bearer {key}"}, timeout=15)
+        r = httpx.get(f"{base}/models", headers=_auth(provider, key), timeout=4 if provider == "apple" else 15)
     except httpx.HTTPError as e:
+        if provider == "apple":
+            return []  # fm serve is not running: simply no Apple models
         raise ProviderError(str(e))
     if r.status_code != 200:
         raise ProviderError(_err_text(r.text, r.status_code))
@@ -106,6 +116,9 @@ def _openai_like_models(provider, key):
                 continue
             vision = bool(re.search(r"gpt-4o|gpt-4\.1|gpt-5|^o\d|chatgpt-4o", name))
             levels = ["low", "medium", "high"] if re.match(r"(o\d|gpt-5)", name) and "chat" not in name else []
+        elif provider == "apple":
+            out.append(_entry(provider, name, APPLE_LABELS.get(name), vision=True))
+            continue
         elif provider == "gemini":
             if "gemini" not in name or _SKIP.search(name):
                 continue
@@ -228,12 +241,11 @@ def chat(provider, key, body, write):
         return _anthropic_chat(key, model, info, {**body, "messages": messages}, write)
     req = {k: v for k, v in body.items() if k in OPENAI_STD}
     req["messages"] = [{k: v for k, v in m.items() if not k.startswith("x_")} for m in messages]
-    if provider == "deepseek":
+    if provider in ("deepseek", "apple"):
         req.pop("reasoning_effort", None)
     base = PROVIDERS[provider]["base"]
     with httpx.Client(timeout=httpx.Timeout(30.0, read=900.0)) as c:
-        with c.stream("POST", f"{base}/chat/completions", json=req,
-                      headers={"Authorization": f"Bearer {key}"}) as r:
+        with c.stream("POST", f"{base}/chat/completions", json=req, headers=_auth(provider, key)) as r:
             if r.status_code != 200:
                 raise ProviderError(_err_text(r.read().decode(errors="replace"), r.status_code))
             for chunk in r.iter_raw():

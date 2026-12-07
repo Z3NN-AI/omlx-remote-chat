@@ -19,6 +19,7 @@ import json
 import mimetypes
 import os
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -81,6 +82,8 @@ def load_config():
     if omlx:
         omlx.close()
     omlx = make_client(cfg.get("url"), cfg.get("api_key")) if cfg.get("url") else None
+    providers.PROVIDERS["apple"]["base"] = (cfg.get("apple_url") or "http://127.0.0.1:1976").rstrip("/") + "/v1"
+    providers.forget("apple")
 
 
 def make_client(url, key):
@@ -89,7 +92,10 @@ def make_client(url, key):
 
 
 def saved_keys():
-    return {p: k for p, k in (cfg.get("providers") or {}).items() if k and p in providers.PROVIDERS}
+    keys = {p: k for p, k in (cfg.get("providers") or {}).items() if k and p in providers.PROVIDERS}
+    if shutil.which("fm") or cfg.get("apple_url"):  # Apple's models need no key, only `fm serve`
+        keys["apple"] = "local"
+    return keys
 
 
 def provider_keys():
@@ -101,9 +107,11 @@ def provider_keys():
 def public_config():
     keys, active = saved_keys(), provider_keys()
     return {
-        "configured": bool(omlx or keys), "omlx": bool(omlx), "version": VERSION, "url": cfg.get("url", ""),
-        "providers": {p: {"name": v["name"], "keys_url": v["keys_url"], "has_key": p in keys, "enabled": p in active}
-                      for p, v in providers.PROVIDERS.items()},
+        "configured": bool(omlx or set(keys) - {"apple"} or cfg.get("apple_url")), "omlx": bool(omlx), "version": VERSION, "url": cfg.get("url", ""),
+        "providers": {p: {"name": v["name"], "keys_url": v["keys_url"], "has_key": p in keys, "enabled": p in active,
+                          "local": bool(v.get("local"))}
+                      for p, v in providers.PROVIDERS.items() if not v.get("local") or p in keys},
+        "apple_url": cfg.get("apple_url") or "http://127.0.0.1:1976",
         "browser": browser.available(), "browser_tools": browser.TOOLS,
         "has_api_key": bool(cfg.get("api_key")), "ssh_host": cfg.get("ssh_host", ""),
         "ssh_user": cfg.get("ssh_user", ""), "has_ssh_password": bool(cfg.get("ssh_password")),

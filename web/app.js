@@ -159,7 +159,7 @@ async function loadCloudModels(refresh = false) {
   else {
     try {
       const d = await local(`/providers/models${refresh ? '?refresh=1' : ''}`);
-      S.cloudModels = d.models || [];
+      S.cloudModels = (d.models || []).map(m => m.provider === 'apple' ? { ...m, label: t(`apple.${m.name}`) } : m);
       for (const [p, e] of Object.entries(d.errors || {})) toast(`${S.cfg.providers[p]?.name || p}: ${e}`, 'err');
     } catch (e) { toast(e.message, 'err'); }
   }
@@ -338,15 +338,17 @@ function renderModelMenu() {
     if (prov?.has_key)   // cloud provider: switch it off to make sure nothing is spent
       return `<div class="menu-head">${esc(title)}<label class="switch" title="${t(prov.enabled ? 'model.providerOn' : 'model.providerOff')}">
         <input type="checkbox" data-prov="${p}" ${prov.enabled ? 'checked' : ''}><span></span></label></div>`
-        + (prov.enabled ? items.map(modelItem).join('') : `<div class="menu-off">${t('model.providerOff')}</div>`);
+        + (!prov.enabled ? `<div class="menu-off">${t('model.providerOff')}</div>`
+          : items.length ? items.map(modelItem).join('') : q ? '' : `<div class="menu-off">${t(p === 'apple' ? 'model.appleDown' : 'common.noResults')}</div>`);
     return items.length ? `<div class="menu-head">${esc(title)}</div>` + items.map(modelItem).join('') : '';
   }).join('') || `<div class="empty-list">${t('common.noResults')}</div>`;
+  icons();
 }
 
 function modelItem(m) {
   return `
     <div class="model-item ${m.id === S.prefs.model ? 'sel' : ''}" data-id="${esc(m.id)}">
-      ${m.cloud ? icon('cloud', 'cloud-ico') : `<span class="dot ${m.is_loading ? 'busy' : m.loaded ? 'on' : ''}"></span>`}
+      ${m.cloud ? icon(m.name === 'system' && m.provider === 'apple' ? 'laptop' : 'cloud', 'cloud-ico') : `<span class="dot ${m.is_loading ? 'busy' : m.loaded ? 'on' : ''}"></span>`}
       <span class="name">${esc(m.label || m.id)}</span>
       ${m.model_type === 'vlm' ? `<span class="badge vision">${t('badge.vision')}</span>` : ''}
       ${(m.reasoning_levels || []).length ? `<span class="badge think">${t('badge.reasons')}</span>` : ''}
@@ -514,7 +516,7 @@ function statsText(u) {
   const rt = u.completion_tokens_details?.reasoning_tokens;
   return t('stats.in', { n: fmtNum(u.prompt_tokens) }) + (cached ? ` ${t('stats.cached', { n: fmtNum(cached) })}` : '') + ' · '
     + t('stats.out', { n: fmtNum(u.completion_tokens) }) + (rt ? ` ${t('stats.thinking', { n: fmtNum(rt) })}` : '') + ' · '
-    + `${(u.generation_tokens_per_second || 0).toFixed(1)} tok/s · ` + t('stats.ttft', { s: (u.time_to_first_token || 0).toFixed(2) });
+    + (u.generation_tokens_per_second != null ? `${u.generation_tokens_per_second.toFixed(1)} tok/s · ` : '') + t('stats.ttft', { s: (u.time_to_first_token || 0).toFixed(2) });
 }
 
 function footEl(m) {
@@ -840,7 +842,8 @@ async function streamOnce(c, run, tools) {
   if (m._stats && m._stats.generation_tokens_per_second == null && tFirst) {
     const secs = (performance.now() - tFirst) / 1000;
     m._stats.time_to_first_token = (tFirst - tStart) / 1000;
-    m._stats.generation_tokens_per_second = secs > 0 ? (m._stats.completion_tokens || 0) / secs : 0;
+    // an answer that arrives in one piece has no measurable speed
+    if (secs >= 0.25) m._stats.generation_tokens_per_second = (m._stats.completion_tokens || 0) / secs;
   }
   if (think && !m._thinkSecs) {
     m._thinkSecs = ((Date.now() - thinkStart) / 1000).toFixed(1);
@@ -945,7 +948,10 @@ function openSetup() {
     <details class="plain" ${Object.values(c.providers || {}).some(p => p.has_key) ? 'open' : ''}><summary>${icon('cloud')} ${t('setup.cloud')}</summary>
       <div class="settings-grid" style="margin-top:12px">
         <small>${t('setup.cloudHint')}</small>
-        ${Object.entries(c.providers || {}).map(([p, v]) => `<label class="blk">${esc(v.name)}
+        ${c.providers?.apple ? `<label class="blk">${t('setup.appleUrl')}
+          <input id="suApple" class="field" value="${esc(c.apple_url || '')}" autocomplete="off">
+          <small>${t('setup.appleHint')}</small></label>` : ''}
+        ${Object.entries(c.providers || {}).filter(([, v]) => !v.local).map(([p, v]) => `<label class="blk">${esc(v.name)}
           <div class="toolbar" style="margin:0"><input id="pk_${p}" class="field" type="password" autocomplete="off"
             placeholder="${v.has_key ? t('setup.keySaved') : t('setup.cloudKeyPh')}">
             <button class="btn" data-ptest="${p}">${t('setup.test')}</button></div>
@@ -970,13 +976,14 @@ function openSetup() {
   };
   $('#suSave').onclick = async () => {
     const url = $('#suUrl').value.trim();
-    const keys = Object.fromEntries(Object.keys(c.providers || {}).map(p => [p, $(`#pk_${p}`).value.trim()]));
-    const anyCloud = Object.entries(c.providers || {}).some(([p, v]) => (v.has_key && keys[p] !== '-') || (keys[p] && keys[p] !== '-'));
+    const keys = Object.fromEntries(Object.entries(c.providers || {}).filter(([, v]) => !v.local).map(([p]) => [p, $(`#pk_${p}`).value.trim()]));
+    const apple = $('#suApple')?.value.trim() || '';
+    const anyCloud = !!apple || Object.entries(c.providers || {}).some(([p, v]) => !v.local && ((v.has_key && keys[p] !== '-') || (keys[p] && keys[p] !== '-')));
     if (url && !/^https?:\/\//.test(url)) return toast(t('setup.urlInvalid'), 'err');
     if (!url && !anyCloud) return toast(t('setup.needOne'), 'err');
     S.cfg = await local('/config', { url, api_key: $('#suKey').value.trim(), ssh_host: $('#suHost').value.trim(),
-      ssh_user: $('#suUser').value.trim(), ssh_password: $('#suPass').value, providers: keys });
-    if (Object.values(keys).some(Boolean)) await loadCloudModels(true);
+      ssh_user: $('#suUser').value.trim(), ssh_password: $('#suPass').value, providers: keys, apple_url: apple || null });
+    await loadCloudModels(Object.values(keys).some(Boolean));
     $('#modalClose').classList.remove('hidden');
     closeModal();
     toast(t('setup.saved'), 'ok');

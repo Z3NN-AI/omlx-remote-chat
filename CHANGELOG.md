@@ -6,6 +6,7 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 ### Added
 - Side browser inside the app window (WKWebView in a split view) with back, forward, reload, address/search bar, "open in your browser" and close. The model gets `browser_read` (the page the user has open) and `browser_open` (open a URL there and read it), and pages read with `fetch_url` are shown in it (can be turned off in Settings).
+- Apple's own models through `fm serve` (macOS 26+): `system` (on the Mac) and `pcc` (Private Cloud Compute), free and without a key. The address can point to this Mac or another Mac on the network.
 - Switch each cloud provider on or off from the model picker; the key is kept, and nothing is sent while it is off.
 
 ## [1.1.0] - 2026-12-07

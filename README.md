@@ -16,6 +16,7 @@ Run your models on a Mac mini / Mac Studio with oMLX and use them from your lapt
 - **Thinking level** per model (off / auto / low / medium / high…), the same mapping as the oMLX web chat, plus an optional thinking token budget.
 - **Images and files**: drag, paste or attach. Images go to vision models; PDF, DOCX, PPTX, TXT and MD are converted on the server; other text files are inlined.
 - **Cloud models too** (optional): add an API key for Claude (Anthropic), ChatGPT (OpenAI), DeepSeek or Gemini and their models appear in the same picker, with thinking levels, images, files, skills and workspace tools. Claude is called through the official Anthropic SDK. Each provider bills you for what you use, and those conversations are sent to them. Web search, MCP and translation still run on oMLX.
+- **Apple's models** (macOS 26+): start `fm serve` in the Terminal app and Apple's `system` (on your Mac) and `pcc` (Private Cloud Compute) models appear in the picker, free and without a key.
 - **Side browser**: a real browser inside the window, to the right of the chat (button at the top right). Browse in it and ask the model about "this page"; when it searches the web, the pages it reads open there so you can follow along. The address bar also searches (DuckDuckGo).
 - **Switch cloud providers on and off** from the model picker without deleting the key, so you know nothing is being spent.
 - **Rename conversations**: pencil button or double click on a conversation (or on the title at the top).
