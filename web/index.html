@@ -35,21 +35,9 @@
 
   <main>
     <header id="topbar">
-      <div class="model-picker">
-        <button id="modelBtn" class="model-btn"></button>
-        <div id="modelMenu" class="menu hidden">
-          <input id="modelSearch" data-i18n-ph="model.search" autocomplete="off">
-          <div id="modelList"></div>
-        </div>
-      </div>
-      <button id="loadBtn" class="btn btn-small hidden"></button>
-      <div id="thinkCtl" class="think-ctl"></div>
+      <div id="chatTitle" class="chat-title"></div>
       <div class="spacer"></div>
-      <button id="filesBtn" class="chip"><i data-lucide="folder-open"></i><span data-i18n="chip.files"></span></button>
-      <button id="skillsBtn" class="chip" data-i18n-title="chip.skillsTitle"><i data-lucide="sparkles"></i><span data-i18n="chip.skills"></span></button>
-      <button id="mcpBtn" class="chip" data-i18n-title="chip.mcpTitle"><i data-lucide="plug"></i><span>MCP</span></button>
-      <button id="webBtn" class="chip" data-i18n-title="chip.webTitle"><i data-lucide="globe"></i><span data-i18n="chip.web"></span></button>
-      <button id="settingsBtn" class="icon-btn" data-i18n-title="settings.title"><i data-lucide="settings-2"></i></button>
+      <button id="loadBtn" class="btn btn-small hidden"></button>
     </header>
 
     <section id="messages"></section>
@@ -59,12 +47,30 @@
         <div id="attachRow"></div>
         <textarea id="input" rows="1" data-i18n-ph="composer.placeholder"></textarea>
         <div class="composer-bar">
-          <button id="attachBtn" class="icon-btn" data-i18n-title="composer.attach"><i data-lucide="paperclip"></i></button>
+          <div class="pop">
+            <button id="plusBtn" class="icon-btn" data-i18n-title="composer.add"><i data-lucide="plus"></i></button>
+            <div id="plusMenu" class="menu up small hidden"></div>
+          </div>
           <input type="file" id="fileInput" multiple hidden>
-          <span class="hint" data-i18n="composer.hint"></span>
+          <div id="toolPills" class="pills"></div>
+          <button id="settingsBtn" class="icon-btn" data-i18n-title="settings.title"><i data-lucide="sliders-horizontal"></i></button>
+          <div class="bar-right">
+          <div class="pop">
+            <button id="modelBtn" class="pick-btn"></button>
+            <div id="modelMenu" class="menu up right hidden">
+              <input id="modelSearch" data-i18n-ph="model.search" autocomplete="off">
+              <div id="modelList"></div>
+            </div>
+          </div>
+          <div class="pop">
+            <button id="thinkBtn" class="pick-btn hidden"></button>
+            <div id="thinkMenu" class="menu up right small hidden"></div>
+          </div>
           <button id="sendBtn" class="send-btn"><i data-lucide="arrow-up"></i></button>
+          </div>
         </div>
       </div>
+      <div id="ctxMeter" class="ctx-meter hidden"></div>
     </footer>
   </main>
 </div>

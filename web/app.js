@@ -235,35 +235,61 @@ function selectModel(id) {
   if (S.attachments.some(a => a.kind === 'image') && !isVision()) toast(t('toast.notVision'), 'warn');
 }
 
-// ---------- top bar ----------
+// ---------- top bar and composer controls ----------
+const TOOL_TOGGLES = [   // [pref key, icon, pill label key, menu label key]
+  ['web', 'globe', 'chip.web', 'chip.webTitle'],
+  ['files', 'folder-open', 'chip.files', 'menu.files'],
+  ['skills', 'sparkles', 'chip.skills', 'menu.skills'],
+  ['mcp', 'plug', null, 'chip.mcpTitle'],
+];
+const pillLabel = (key, lbl) => key === 'mcp' ? (S.mcpTools.length ? `MCP · ${S.mcpTools.length}` : 'MCP')
+  : key === 'skills' && S.skills.length ? `${t(lbl)} · ${S.skills.length}` : t(lbl);
+
 function renderTopbar() {
   const m = info();
-  $('#modelBtn').innerHTML = m.id
-    ? `<span class="dot ${m.is_loading ? 'busy' : m.loaded ? 'on' : ''}"></span><span class="name">${esc(m.id)}</span>`
-      + (m.model_type === 'vlm' ? `<span class="badge vision">${t('badge.vision')}</span>` : '') + icon('chevron-down')
-    : `<span class="name">${t('model.choose')}</span>${icon('chevron-down')}`;
-
+  $('#chatTitle').textContent = cur()?.title || t('side.newChat');
   const lb = $('#loadBtn');
   lb.disabled = !!m.is_loading;
   lb.className = `btn btn-small ${m.loaded ? 'btn-danger' : ''}` + (m.id ? '' : ' hidden');
   lb.innerHTML = m.is_loading ? `${icon('loader-2', 'spin')} ${t('model.loading')}`
     : m.loaded ? `${icon('power-off')} ${t('model.unload')}` : `${icon('download')} ${t('model.load')} · ${esc(m.estimated_size_formatted || '')}`;
+  lb.title = m.id || '';
+
+  $('#modelBtn').innerHTML = m.id
+    ? `<span class="dot ${m.is_loading ? 'busy' : m.loaded ? 'on' : ''}"></span><span class="name">${esc(m.id)}</span>${icon('chevron-down')}`
+    : `${icon('box')}<span class="name">${t('model.choose')}</span>${icon('chevron-down')}`;
 
   const stops = thinkStops(m);
-  const tc = $('#thinkCtl');
-  tc.classList.toggle('hidden', !stops.length);
-  tc.innerHTML = `<span class="lbl" title="${t('think.title')}">${icon('brain')}${t('think.label')}</span>`
-    + stops.map(s => `<button data-level="${s}" class="${S.prefs.think === s ? 'on' : ''}">${levelLabel(s)}</button>`).join('');
+  const tb = $('#thinkBtn');
+  tb.classList.toggle('hidden', !stops.length);
+  tb.title = t('think.title');
+  tb.innerHTML = `${icon('brain')}<span class="name">${S.prefs.think === 'auto' ? t('think.reasoning') : levelLabel(S.prefs.think)}</span>${icon('chevron-down')}`;
+  $('#thinkMenu').innerHTML = stops.map(s => `<div class="menu-item" data-level="${s}">${levelLabel(s)}${S.prefs.think === s ? icon('check', 'tick') : ''}</div>`).join('');
 
-  $('#mcpBtn').classList.toggle('active', S.prefs.mcp);
-  $('#mcpBtn span').textContent = S.mcpTools.length ? `MCP · ${S.mcpTools.length}` : 'MCP';
-  $('#webBtn').classList.toggle('active', S.prefs.web);
-  $('#filesBtn').classList.toggle('active', S.prefs.files);
-  $('#filesBtn').title = t('chip.filesTitle', { path: S.prefs.workspace || '' });
-  $('#skillsBtn').classList.toggle('active', S.prefs.skills);
-  $('#skillsBtn span').textContent = S.skills.length ? `${t('chip.skills')} · ${S.skills.length}` : t('chip.skills');
+  $('#toolPills').innerHTML = TOOL_TOGGLES.filter(([k]) => S.prefs[k]).map(([k, ic, lbl, title]) =>
+    `<span class="pill" title="${esc(k === 'files' ? t('chip.filesTitle', { path: S.prefs.workspace || '' }) : t(title))}">${icon(ic)}<span class="lbl">${esc(pillLabel(k, lbl))}</span>`
+    + `<button data-off="${k}" title="${t('common.remove')}">${icon('x')}</button></span>`).join('');
+  $('#plusMenu').innerHTML = `
+    <div class="menu-item" data-act="image">${icon('image')}${t('composer.image')}</div>
+    <div class="menu-item" data-act="doc">${icon('file-text')}${t('composer.document')}</div>
+    <div class="menu-sep"></div>
+    ${TOOL_TOGGLES.map(([k, ic, , title]) => `<div class="menu-item" data-toggle="${k}">${icon(ic)}${t(title)}${k === 'mcp' && S.mcpTools.length ? ` <small>(${S.mcpTools.length})</small>` : ''}${S.prefs[k] ? icon('check', 'tick') : ''}</div>`).join('')}`;
   renderModelMenu();
+  renderCtx();
   icons();
+}
+
+// Context used by the conversation, as in the oMLX web chat.
+function renderCtx() {
+  const c = cur(), el = $('#ctxMeter');
+  const u = c && [...c.messages].reverse().find(m => m._stats)?._stats;
+  const max = info().model_context_length;
+  el.classList.toggle('hidden', !u);
+  if (!u) return;
+  const used = (u.prompt_tokens || 0) + (u.completion_tokens || 0);
+  const pct = max ? Math.min(100, 100 * used / max) : null;
+  el.innerHTML = `${fmtNum(used)} tokens` + (pct != null ? ` · ${pct < 1 ? pct.toFixed(1) : Math.round(pct)} %<span class="ring" style="--p:${pct}"></span>` : '');
+  el.title = max ? t('ctx.title', { max: fmtNum(max) }) : '';
 }
 
 function renderModelMenu() {
@@ -280,12 +306,18 @@ function renderModelMenu() {
     </div>`).join('') || `<div class="empty-list">${t('common.noResults')}</div>`;
 }
 
-function toggleModelMenu(show) {
-  const menu = $('#modelMenu');
+// Drop-up menus of the composer (one open at a time).
+function closeMenus() {
+  document.querySelectorAll('.menu').forEach(x => x.classList.add('hidden'));
+  document.querySelectorAll('.pick-btn.open').forEach(x => x.classList.remove('open'));
+}
+function toggleMenu(id, show) {
+  const menu = $(id);
   const open = show ?? menu.classList.contains('hidden');
+  closeMenus();
   menu.classList.toggle('hidden', !open);
-  $('#modelBtn').classList.toggle('open', open);
-  if (open) { $('#modelSearch').value = ''; renderModelMenu(); $('#modelSearch').focus(); }
+  menu.previousElementSibling?.classList.toggle('open', open);
+  if (open && id === '#modelMenu') { $('#modelSearch').value = ''; renderModelMenu(); $('#modelSearch').focus(); }
 }
 
 // ---------- server status ----------
@@ -326,6 +358,7 @@ async function startServer() {
 const cur = () => S.chats.find(c => c.id === S.currentId);
 
 function renderChatList() {
+  $('#chatTitle').textContent = cur()?.title || t('side.newChat');
   const list = [...S.chats].sort((a, b) => b.updated - a.updated);
   $('#chatList').innerHTML = list.map(c => `
     <div class="chat-item ${c.id === S.currentId ? 'active' : ''}" data-id="${c.id}">
@@ -441,6 +474,7 @@ function renderMessages() {
   const c = cur();
   const run = c && S.runs[c.id];
   setSendMode(!!run);
+  renderCtx();
   if (!c || !c.messages.length) { box.innerHTML = emptyState(); return; }
   box.innerHTML = '';
   // While a conversation is working, its live view replaces the messages of the current turn.
@@ -1164,7 +1198,6 @@ function bind() {
     if (files.length) { e.preventDefault(); addFiles(files); }
   });
   $('#sendBtn').onclick = () => { const r = S.runs[S.currentId]; r ? r.abort.abort() : send(); };
-  $('#attachBtn').onclick = () => $('#fileInput').click();
   $('#fileInput').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
   $('#attachRow').onclick = e => {
     const b = e.target.closest('[data-rm]');
@@ -1206,38 +1239,47 @@ function bind() {
     if (item) openChat(item.dataset.id);
   };
 
-  $('#modelBtn').onclick = e => { e.stopPropagation(); toggleModelMenu(); };
+  $('#modelBtn').onclick = () => toggleMenu('#modelMenu');
+  $('#thinkBtn').onclick = () => toggleMenu('#thinkMenu');
+  $('#plusBtn').onclick = () => toggleMenu('#plusMenu');
   $('#modelSearch').oninput = renderModelMenu;
   $('#modelSearch').onkeydown = e => {
-    if (e.key === 'Escape') toggleModelMenu(false);
-    if (e.key === 'Enter') { const f = $('#modelList .model-item'); if (f) { selectModel(f.dataset.id); toggleModelMenu(false); } }
+    if (e.key === 'Escape') toggleMenu('#modelMenu', false);
+    if (e.key === 'Enter') { const f = $('#modelList .model-item'); if (f) { selectModel(f.dataset.id); toggleMenu('#modelMenu', false); } }
   };
   $('#modelList').onclick = e => {
     const it = e.target.closest('.model-item');
-    if (it) { selectModel(it.dataset.id); toggleModelMenu(false); }
+    if (it) { selectModel(it.dataset.id); toggleMenu('#modelMenu', false); }
   };
-  $('#modelMenu').onclick = e => e.stopPropagation();
-  document.addEventListener('click', () => toggleModelMenu(false));
+  $('#thinkMenu').onclick = e => {
+    const it = e.target.closest('[data-level]');
+    if (!it) return;
+    S.prefs.think = it.dataset.level;
+    if (S.prefs.think === 'off') S.prefs.budget = null;
+    save(); toggleMenu('#thinkMenu', false); renderTopbar();
+  };
+  const fileInput = $('#fileInput');
+  $('#plusMenu').onclick = e => {
+    const it = e.target.closest('.menu-item');
+    if (!it) return;
+    if (it.dataset.act) {
+      fileInput.accept = it.dataset.act === 'image' ? 'image/*' : [...DOC_EXT, 'text/*', '.json', '.csv'].join(',');
+      toggleMenu('#plusMenu', false);
+      fileInput.click();
+    } else if (it.dataset.toggle) {   // stays open, like the oMLX menu (the re-render detaches the clicked item)
+      e.stopPropagation(); S.prefs[it.dataset.toggle] = !S.prefs[it.dataset.toggle]; save(); renderTopbar();
+    }
+  };
+  $('#toolPills').onclick = e => {
+    const b = e.target.closest('[data-off]');
+    if (b) { S.prefs[b.dataset.off] = false; save(); renderTopbar(); }
+  };
+  document.addEventListener('click', e => { if (!e.target.closest('.pop')) closeMenus(); });
 
   $('#loadBtn').onclick = e => {
     const m = info();
     if (m.loaded) unloadModel(m.id, e.currentTarget); else loadModel(m.id, e.currentTarget);
   };
-  $('#thinkCtl').onclick = e => {
-    const b = e.target.closest('[data-level]');
-    if (!b) return;
-    S.prefs.think = b.dataset.level;
-    if (S.prefs.think === 'off') S.prefs.budget = null;
-    save(); renderTopbar();
-  };
-  const chip = (key, name) => () => {
-    S.prefs[key] = !S.prefs[key]; save(); renderTopbar();
-    toast(t(S.prefs[key] ? 'toast.on' : 'toast.off', { name }));
-  };
-  $('#mcpBtn').onclick = chip('mcp', 'MCP');
-  $('#webBtn').onclick = () => chip('web', t('chip.web'))();
-  $('#filesBtn').onclick = () => chip('files', t('chip.files'))();
-  $('#skillsBtn').onclick = () => chip('skills', t('chip.skills'))();
   $('#settingsBtn').onclick = openSettings;
   $('#openModels').onclick = openModels;
   $('#openSkills').onclick = openSkills;
