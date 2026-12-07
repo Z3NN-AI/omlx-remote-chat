@@ -5,7 +5,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 DIR="$(pwd)"
-APP="$HOME/Applications/oMLX Remote Chat.app"
+# /Applications if we can write there (shows in Finder and Launchpad), otherwise ~/Applications.
+APPS="/Applications"; [ -w "$APPS" ] || { APPS="$HOME/Applications"; mkdir -p "$APPS"; }
+APP="$APPS/oMLX Remote Chat.app"
 
 if [ "$(uname)" != "Darwin" ]; then echo "oMLX Remote Chat only runs on macOS."; exit 1; fi
 
@@ -53,5 +55,6 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 touch "$APP"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" 2>/dev/null || true
 
-echo "✓ Installed. Open “oMLX Remote Chat” from ~/Applications (or Spotlight)."
+echo "✓ Installed in $APPS. Open “oMLX Remote Chat” from there, Launchpad or Spotlight."

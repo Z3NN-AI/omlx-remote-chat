@@ -38,7 +38,7 @@ cd omlx-remote-chat
 ./install.sh
 ```
 
-The installer creates a virtual environment inside the folder and adds **oMLX Remote Chat.app** to `~/Applications`. Open it, enter your server address and API key (you'll find it in the oMLX admin panel), press **Test connection** and **Save**.
+The installer creates a virtual environment inside the folder and adds **oMLX Remote Chat.app** to `/Applications` (or `~/Applications` if it cannot write there). Open it, enter your server address and API key (you'll find it in the oMLX admin panel), press **Test connection** and **Save**.
 
 You can also run it without the app bundle: `.venv/bin/python remote_chat.py` (add `--browser` to use your web browser instead of a native window).
 
