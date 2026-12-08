@@ -1300,16 +1300,24 @@ function toolText(result) {
     : JSON.stringify(p)).join('\n');
 }
 
+// A model can repeat a call that fails, round after round: after this many failures the same call is not run again.
+const MAX_SAME_FAILS = 3;
+const isFailure = content => /^\s*Error\b/.test(content) || /^\s*\{\s*"ok"\s*:\s*false/.test(content);
+
 async function runTool(tc, run) {
   const el = toolEl(tc, null, true);
   run.body.appendChild(el); icons(); scrollBottom(run);
   let args = {};
   try { args = JSON.parse(tc.function.arguments || '{}'); } catch { /* empty arguments */ }
   const name = tc.function.name;
+  const key = `${name} ${JSON.stringify(args)}`;
+  run.fails ||= {};
   let content;
   try {
+    if (run.fails[key] >= MAX_SAME_FAILS)
+      content = `Error: this exact call already failed ${MAX_SAME_FAILS} times, so it was not run again. Change the arguments, use another tool, or tell the user what went wrong.`;
     // Only run tools that were offered in this turn (a model may invent or remember other names).
-    if (!toolNames(run.tools).has(name)) content = `Error: the tool ${name} is not available. Use only the tools you were given.`;
+    else if (!toolNames(run.tools).has(name)) content = `Error: the tool ${name} is not available. Use only the tools you were given.`;
     else if (isFileTool(name)) content = (await local('/files', { root: run.prefs.workspace, name, args })).result;
     else if (isSkillTool(name)) content = (await local('/skills/run', { root: run.prefs.skillsDir, name, args })).result;
     else if (name === 'delegate_task') content = await runWorker(args, run, el);
@@ -1341,6 +1349,7 @@ async function runTool(tc, run) {
   } catch (e) {
     content = `Error: ${e.name === 'TimeoutError' ? 'the tool took longer than 120 s' : e.name === 'AbortError' ? 'cancelled' : e.message}`;
   }
+  if (isFailure(content)) run.fails[key] = (run.fails[key] || 0) + 1;
   const done = toolEl(tc, content, false);
   if (el._sub) done.appendChild(el._sub);   // keep what the helper did, folded inside its task
   el.replaceWith(done);
