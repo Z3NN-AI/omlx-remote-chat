@@ -2,9 +2,10 @@
 
 All notable changes to this project are listed here. Versions follow [semantic versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-08
 
 ### Added
+- Scheduled tasks (Tasks button in the sidebar): a request sent at a set time on the chosen days, in a new conversation, with its own model, helper and tool switches. Optionally a macOS notification when it ends and the answer saved as .md in the workspace. Tasks run only while the app is open, and a task never loads an oMLX model by itself (the server may be busy): a task that could not run on time (app closed, Mac asleep, model not loaded) waits in a bar at the top until you run it or skip it.
 - Side browser inside the app window (WKWebView in a split view) with back, forward, reload, address/search bar, "open in your browser" and close. The model gets `browser_read` (the page the user has open) and `browser_open` (open a URL there and read it), and pages read with `fetch_url` are shown in it (can be turned off in Settings).
 - Images with Apple's Image Playground: the model gets a `create_image` tool (with the workspace tools on). Image Playground opens with the model's description, in any language, already filled in; the image you pick is saved as PNG in the workspace and shown in the chat. It uses a small Swift helper (`helper/`) that `install.sh` builds when the Xcode command line tools are installed.
 - Apple's own models through `fm serve` (macOS 26+): `system` (on the Mac) and `pcc` (Private Cloud Compute), free and without a key. The address can point to this Mac or another Mac on the network.
@@ -14,7 +15,7 @@ All notable changes to this project are listed here. Versions follow [semantic v
 - Your questions have copy, edit and "send again" buttons; editing or sending again removes everything below that question.
 - What the helper did is saved with the conversation and still shown inside its task after the answer ends.
 - With Coordinate on, a "Helper" picker appears next to the switch.
-- Apple's models (`system`, `pcc`) can be helpers: as they have a tiny context, they get only a `stock_quote` tool (latest price, change and date of an index or share, in one line, from Yahoo Finance) and a two-line prompt, and the coordinator gets the tool's own lines with their report.
+- Apple's models (`system`, `pcc`) can be helpers: as they have a tiny context, they get only a `stock_quote` tool (latest price, change and date of an index or share, in one line, from Yahoo Finance; the main index of each market is also found by its country name) and a two-line prompt, and the coordinator gets the tool's own lines with their report.
 
 ### Changed
 - The tool switches under the message box (Web, Folder, Skills, MCP) are always visible: filled with a tick when on, grey when off, one click toggles them.

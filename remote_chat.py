@@ -40,7 +40,7 @@ import translator
 import workspace
 
 APP_NAME = "oMLX Remote Chat"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
 DATA = Path.home() / "Library" / "Application Support" / APP_NAME
@@ -274,6 +274,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/local/images/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": images.run(req.get("root"), req.get("args") or {})})
+        if path == "/local/notify" and method == "POST":  # a macOS notification (scheduled tasks)
+            req = self.json_body()
+            subprocess.Popen(["osascript", "-e", "on run argv", "-e",
+                              "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run",
+                              str(req.get("title") or APP_NAME)[:100], str(req.get("text") or "")[:300]])
+            return self.send_json({"ok": True})
         if path == "/local/quotes/run" and method == "POST":
             return self.send_json({"result": quotes.run(self.json_body().get("args") or {})})
         if path == "/local/image":  # show an image the model created (image files only)

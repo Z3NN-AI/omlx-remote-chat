@@ -129,7 +129,7 @@ let saveTimer = null;
 function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    fetch('/local/state', { method: 'POST', body: JSON.stringify({ chats: S.chats, prefs: S.prefs }) })
+    fetch('/local/state', { method: 'POST', body: JSON.stringify({ chats: S.chats, prefs: S.prefs, tasks: S.tasks }) })
       .catch(() => toast(t('toast.saveFailed'), 'err'));
   }, 400);
 }
@@ -137,6 +137,7 @@ function save() {
 async function loadState() {
   const d = await local('/state');
   S.chats = d.chats || [];
+  S.tasks = d.tasks || [];
   Object.assign(S.prefs, d.prefs || {});
 }
 
@@ -221,6 +222,179 @@ const isImageTool = name => toolNames(S.cfg.image_tools).has(name);
 const isQuoteTool = name => toolNames(S.cfg.quote_tools).has(name);
 // Apple's models have a tiny context: as helpers they get one tool and a two-line prompt.
 const isTiny = id => info(id).provider === 'apple';
+
+// ---------- scheduled tasks ----------
+// A task sends its request at a set time on the chosen days, in a new conversation, with its own model and switches.
+// It only runs while the app is open. The app never opens by itself and a task never loads an oMLX model (the
+// Mac mini may be busy, e.g. training): a task that could not run on time (app closed, Mac asleep, model not
+// loaded) waits in a bar until the user runs it or skips it.
+const DAY_KEYS = [1, 2, 3, 4, 5, 6, 0];   // Monday first
+const ON_TIME = 3 * 60000;               // later than this, the user decides
+let taskEdit = null;
+S.tasks = [];
+S.pending = {};   // task id -> the time it was due
+
+const weekday = d => new Date(2024, 0, d || 7).toLocaleDateString(S.prefs.lang || 'en', { weekday: 'short' });   // 1 Jan 2024 was a Monday
+const taskPrefs = task => ({ ...S.prefs, model: task.model, worker: task.worker || null, coord: !!task.coord, web: !!task.web,
+  files: !!task.files, skills: !!task.skills, mcp: !!task.mcp, think: 'auto', budget: null });
+
+// The last time the task was due (ms), or 0.
+function lastSlot(task, now = new Date()) {
+  const [h, m] = (task.time || '09:00').split(':').map(Number);
+  for (let back = 0; back < 8; back++) {
+    const d = new Date(now);
+    d.setDate(d.getDate() - back); d.setHours(h, m, 0, 0);
+    if (d <= now && task.days.includes(d.getDay())) return d.getTime();
+  }
+  return 0;
+}
+
+// oMLX models the task needs that are not loaded (a task never loads them by itself).
+function missingModels(task) {
+  const ids = [task.model, ...(task.coord ? [workerModel(taskPrefs(task))] : [])];
+  return [...new Set(ids)].filter(id => !info(id).cloud && !(S.online && info(id).loaded));
+}
+
+function checkTasks() {
+  const now = Date.now();
+  for (const task of S.tasks) {
+    if (!task.enabled || !task.days?.length || S.runs[task.chatId] || S.pending[task.id]) continue;
+    const slot = lastSlot(task);
+    if (!slot || slot <= (task.lastSlot || task.created || 0)) continue;
+    if (now - slot < ON_TIME && !missingModels(task).length) runTask(task, slot);
+    else S.pending[task.id] = slot;
+  }
+  renderTaskBar();
+}
+
+async function runTask(task, slot = Date.now(), show = false) {
+  delete S.pending[task.id];
+  task.lastSlot = Math.max(task.lastSlot || 0, slot);
+  task.lastRun = Date.now();
+  renderTaskBar();
+  const now = new Date();
+  const c = { id: uid(), title: `${task.name} · ${now.toLocaleDateString(S.prefs.lang || 'en')}`, created: Date.now(),
+    updated: Date.now(), messages: [{ role: 'user', content: task.prompt }] };
+  S.chats.push(c);
+  task.chatId = c.id;
+  if (show) S.currentId = c.id;
+  save();
+  let last;
+  try { last = await runTurn(c, taskPrefs(task)); }
+  catch (e) {
+    last = { role: 'assistant', content: '', _model: task.model, _error: e.message };
+    c.messages.push(last); save(); renderChatList();
+    if (S.currentId === c.id) renderMessages();
+  }
+  const answer = last?.content?.trim() || '';
+  if (task.saveFile && answer) {
+    const path = `${t('tasks.folder')}/${task.name.replace(/[\\/:]/g, '-').trim()}/${now.toLocaleDateString('sv-SE')} ${now.toTimeString().slice(0, 5).replace(':', '')}.md`;
+    try { await local('/files', { root: S.prefs.workspace, name: 'write_file', args: { path, content: answer } }); }
+    catch (e) { toast(e.message, 'err'); }
+  }
+  if (task.notify) local('/notify', { title: task.name, text: answer || last?._error || t('tasks.noAnswer') }).catch(() => {});
+}
+
+function renderTaskBar() {
+  const items = Object.entries(S.pending).map(([id, slot]) => [S.tasks.find(x => x.id === id), slot]).filter(([x]) => x);
+  const when = slot => new Date(slot).toLocaleString(S.prefs.lang || 'en', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  $('#taskBar').innerHTML = items.map(([task, slot]) => {
+    const miss = missingModels(task);
+    return `<div class="task-due">${icon('alarm-clock')}<span class="t">${esc(t('tasks.missed', { name: task.name, time: when(slot) }))}`
+      + `${miss.length ? ` · ${esc(t('tasks.notLoaded', { models: miss.map(modelName).join(', ') }))}` : ''}</span>`
+      + `<button class="btn btn-small btn-accent" data-trun="${task.id}">${t('tasks.runNow')}</button>`
+      + `<button class="btn btn-small" data-tskip="${task.id}">${t('tasks.skip')}</button></div>`;
+  }).join('');
+  $('#taskBar').classList.toggle('hidden', !items.length);
+  icons();
+}
+
+function openTasks() {
+  taskEdit = null;
+  openModal('tasks', t('tasks.title'));
+  renderTasks();
+}
+
+function taskSummary(k) {
+  const days = DAY_KEYS.filter(d => k.days.includes(d)).map(weekday).join(' ');
+  return `${days} · ${k.time} · ${modelName(k.model)}${k.coord ? ` → ${modelName(workerModel(taskPrefs(k)))}` : ''} · `
+    + (k.lastRun ? t('tasks.last', { when: new Date(k.lastRun).toLocaleString(S.prefs.lang || 'en') }) : t('tasks.never'));
+}
+
+function renderTasks() {
+  if (S.modal !== 'tasks') return;
+  const body = $('#modalBody');
+  if (taskEdit) {
+    const k = taskEdit;
+    const chat = S.models.filter(m => CHAT_TYPES.has(m.model_type));
+    const opts = sel => chat.map(m => `<option value="${esc(m.id)}" ${m.id === sel ? 'selected' : ''}>${esc(m.label || m.id)}</option>`).join('');
+    body.innerHTML = `<div class="settings-grid">
+      <label class="blk">${t('tasks.name')}<input id="tkName" class="field" value="${esc(k.name)}" placeholder="${t('tasks.namePh')}"></label>
+      <label class="blk">${t('tasks.prompt')}<textarea id="tkPrompt" class="field" placeholder="${t('tasks.promptPh')}">${esc(k.prompt)}</textarea></label>
+      <div class="blk-row"><span>${t('tasks.when')}</span><input id="tkTime" type="time" class="field" value="${esc(k.time)}">
+        ${DAY_KEYS.map(d => `<label class="check"><input type="checkbox" data-day="${d}" ${k.days.includes(d) ? 'checked' : ''}>${esc(weekday(d))}</label>`).join('')}</div>
+      <label class="blk">${t('tasks.model')}<select id="tkModel" class="field">${opts(k.model)}</select>
+        <small>${t('tasks.modelHint')}</small></label>
+      <div class="blk-row"><span>${t('tasks.tools')}</span>
+        ${TOOL_TOGGLES.map(([key, , lbl]) => `<label class="check"><input type="checkbox" data-sw="${key}" ${k[key] ? 'checked' : ''}>${lbl ? t(lbl) : 'MCP'}</label>`).join('')}</div>
+      <label class="blk">${t('tasks.worker')}<select id="tkWorker" class="field"><option value="">${t('settings.workerAuto')}</option>${opts(k.worker)}</select></label>
+      <label class="check"><input id="tkNotify" type="checkbox" ${k.notify ? 'checked' : ''}> ${t('tasks.notify')}</label>
+      <label class="check"><input id="tkFile" type="checkbox" ${k.saveFile ? 'checked' : ''}> ${esc(t('tasks.saveFile', { path: `${t('tasks.folder')}/…` }))}</label>
+      <div class="toolbar"><button id="tkBack" class="btn">${icon('arrow-left')} ${t('common.back')}</button><span class="spacer"></span>
+        <button id="tkSave" class="btn btn-accent">${t('common.save')}</button></div></div>`;
+    $('#tkBack').onclick = () => { taskEdit = null; renderTasks(); };
+    $('#tkSave').onclick = () => {
+      const v = {
+        name: $('#tkName').value.trim(), prompt: $('#tkPrompt').value.trim(), time: $('#tkTime').value || '09:00',
+        days: [...body.querySelectorAll('[data-day]')].filter(x => x.checked).map(x => +x.dataset.day),
+        model: $('#tkModel').value, worker: $('#tkWorker').value || null,
+        notify: $('#tkNotify').checked, saveFile: $('#tkFile').checked,
+      };
+      body.querySelectorAll('[data-sw]').forEach(x => { v[x.dataset.sw] = x.checked; });
+      if (!v.name || !v.prompt) return toast(t('tasks.nameRequired'), 'err');
+      if (!v.days.length) return toast(t('tasks.daysRequired'), 'err');
+      const changedTime = k.time !== v.time || String(k.days) !== String(v.days);
+      Object.assign(k, v);
+      if (changedTime) { k.lastSlot = Date.now(); delete S.pending[k.id]; }   // the new schedule starts from now
+      if (!S.tasks.includes(k)) S.tasks.push(k);
+      save(); taskEdit = null; renderTasks(); renderTaskBar(); toast(t('tasks.saved'), 'ok');
+    };
+    return icons();
+  }
+  body.innerHTML = `<p class="intro">${t('tasks.intro')}</p>
+    <div class="toolbar"><span class="spacer"></span><button id="tkNew" class="btn btn-accent">${icon('plus')} ${t('tasks.new')}</button></div>
+    ${S.tasks.map(k => `<div class="job">
+      <div class="job-head">${icon('alarm-clock')}<span class="t">${esc(k.name)}</span>
+        <label class="check"><input type="checkbox" data-tkon="${k.id}" ${k.enabled ? 'checked' : ''}> ${t('tasks.enabled')}</label>
+        <button class="btn btn-small" data-tkrun="${k.id}">${t('tasks.runNow')}</button>
+        <button class="btn btn-small" data-tkedit="${k.id}">${t('common.edit')}</button>
+        <button class="btn btn-small btn-danger" data-tkdel="${k.id}">${t('common.delete')}</button></div>
+      <div class="job-sub">${esc(taskSummary(k))}</div></div>`).join('') || `<div class="empty-list">${t('tasks.none')}</div>`}`;
+  const byId = id => S.tasks.find(x => x.id === id);
+  $('#tkNew').onclick = () => {
+    const p = S.prefs;
+    taskEdit = { id: uid(), name: '', prompt: '', time: '09:00', days: [1, 2, 3, 4, 5], model: p.model, worker: p.worker,
+      coord: p.coord, web: p.web, files: p.files, skills: p.skills, mcp: p.mcp, notify: true, saveFile: false,
+      enabled: true, created: Date.now() };
+    renderTasks();
+  };
+  body.querySelectorAll('[data-tkon]').forEach(x => x.onchange = () => {
+    const k = byId(x.dataset.tkon);
+    k.enabled = x.checked;
+    if (k.enabled) k.lastSlot = Date.now();   // switched on again: from now on, not the days it was off
+    else delete S.pending[k.id];
+    save(); renderTaskBar();
+  });
+  body.querySelectorAll('[data-tkrun]').forEach(x => x.onclick = () => { closeModal(); runTask(byId(x.dataset.tkrun), Date.now(), true); });
+  body.querySelectorAll('[data-tkedit]').forEach(x => x.onclick = () => { taskEdit = byId(x.dataset.tkedit); renderTasks(); });
+  body.querySelectorAll('[data-tkdel]').forEach(x => x.onclick = () => {
+    const k = byId(x.dataset.tkdel);
+    if (!confirm(t('tasks.confirmDelete', { name: k.name }))) return;
+    S.tasks = S.tasks.filter(y => y !== k); delete S.pending[k.id];
+    save(); renderTasks(); renderTaskBar();
+  });
+  icons();
+}
 
 // ---------- coordinator ----------
 // With "Coordinate" on, the chosen model plans and checks, and a helper model does the hands-on work.
@@ -869,9 +1043,28 @@ async function send(edit) {
   c.updated = Date.now();
   if (!edit) { input.value = ''; autosize(); S.attachments = []; renderAttachments(); }
 
-  // Each conversation works on its own, with the settings it had when the message was sent.
-  const group = assistantRow(S.prefs.model);
-  const run = { chatId: c.id, abort: new AbortController(), prefs: structuredClone(S.prefs), skills: [...S.skills],
+  try {
+    await runTurn(c, S.prefs);
+  } catch (e) {   // failed before anything arrived
+    if (!edit) {   // undo the turn and give the text back (an edited question stays, to send it again)
+      c.messages.pop();
+      if (!c.messages.length) { S.chats = S.chats.filter(x => x !== c); if (S.currentId === c.id) S.currentId = null; }
+      if (S.currentId === c.id || S.currentId === null) {
+        input.value = text; autosize();
+        S.attachments = atts; renderAttachments();
+      }
+      save(); renderChatList(); renderMessages();
+    }
+    toast(e.message, 'err');
+  }
+}
+
+// Answer the last message of conversation c (the user's) with these settings: the model talks and uses
+// its tools until it is done. Each conversation works on its own, with the settings it had when it started.
+// Throws if it failed before anything arrived; returns the last message.
+async function runTurn(c, prefs) {
+  const group = assistantRow(prefs.model);
+  const run = { chatId: c.id, abort: new AbortController(), prefs: structuredClone(prefs), skills: [...S.skills],
     start: c.messages.length, row: group.row, body: group.body };
   S.runs[c.id] = run;
   stick = true;
@@ -890,18 +1083,8 @@ async function send(edit) {
       if (run.abort.signal.aborted) break;
     }
   } catch (e) {
-    if (!produced && edit) toast(e.message, 'err');   // the question stays, to send it again
-    else if (!produced) {   // failed before anything arrived: undo the turn and give the text back
-      c.messages.pop();
-      if (!c.messages.length) { S.chats = S.chats.filter(x => x !== c); if (S.currentId === c.id) S.currentId = null; }
-      if (S.currentId === c.id || S.currentId === null) {
-        input.value = text; autosize();
-        S.attachments = atts; renderAttachments();
-      }
-      toast(e.message, 'err');
-    } else {
-      c.messages.push({ role: 'assistant', content: '', _model: run.prefs.model, _error: e.message });
-    }
+    if (!produced) throw e;
+    c.messages.push({ role: 'assistant', content: '', _model: run.prefs.model, _error: e.message });
   } finally {
     delete S.runs[c.id];
     c.updated = Date.now();
@@ -911,6 +1094,7 @@ async function send(edit) {
     refreshModels().catch(() => {});
     if (run.prefs.skills) loadSkills();
   }
+  return c.messages[c.messages.length - 1];
 }
 
 async function streamOnce(c, run, tools) {
@@ -1626,6 +1810,14 @@ function bind() {
   $('#settingsBtn').onclick = openSettings;
   $('#openModels').onclick = openModels;
   $('#openSkills').onclick = openSkills;
+  $('#openTasks').onclick = openTasks;
+  $('#taskBar').onclick = e => {
+    const run = e.target.closest('[data-trun]'), skip = e.target.closest('[data-tskip]');
+    const task = S.tasks.find(x => x.id === (run || skip)?.dataset[run ? 'trun' : 'tskip']);
+    if (!task) return;
+    if (run) runTask(task, S.pending[task.id], true);
+    else { task.lastSlot = S.pending[task.id]; delete S.pending[task.id]; save(); renderTaskBar(); }
+  };
   $('#openTranslate').onclick = openTranslate;
   $('#trMini').onclick = openTranslate;
   $('#startServer').onclick = startServer;
@@ -1686,6 +1878,7 @@ function bind() {
   renderTopbar(); renderMessages();
   pollJobs();
   setInterval(pollHealth, 8000);
+  setInterval(checkTasks, 30000); checkTasks();
   setInterval(pollBrowser, 2000);   // the user can close the panel from its own toolbar
   setInterval(() => { if (S.online && !Object.keys(S.runs).length) refreshModels().catch(() => {}); }, 30000);
   $('#input').focus();

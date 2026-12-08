@@ -312,3 +312,9 @@ details.plain > summary svg { width: 15px; height: 15px; }
 .row.user:hover .msg-foot { opacity: 1; }
 .edit-q { width: min(640px, 100%); }
 .edit-q textarea { width: 100%; resize: vertical; margin-bottom: 8px; }
+#taskBar { display: flex; flex-direction: column; gap: 6px; padding: 8px 16px 0; }
+.task-due { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--accent); border-radius: 10px; background: var(--panel); font-size: 13px; }
+.task-due .t { flex: 1; min-width: 0; }
+.task-due svg.lucide { width: 16px; height: 16px; color: var(--accent); }
+.blk-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; color: var(--muted); }
+.blk-row input[type=time] { width: auto; }
