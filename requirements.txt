@@ -5,3 +5,5 @@ pymupdf4llm>=0.0.17
 markdown>=3.5
 pyobjc-framework-Cocoa>=10.0
 anthropic>=2.0
+yfinance>=1.0
+matplotlib>=3.8

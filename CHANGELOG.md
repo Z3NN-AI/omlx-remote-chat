@@ -2,6 +2,13 @@
 
 All notable changes to this project are listed here. Versions follow [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- `calculate` tool for every model: exact arithmetic (sums, percentages, changes…) instead of doing it "in its head". Only numbers, operators and a few math functions are accepted; the expression is parsed, never run as code.
+- `stock_history` (with the Web switch on): closing prices of an index or share over 5 days to its whole history, with start, end, change, highest and lowest close and a short table, using the yfinance library. With `chart` it draws a line chart, saves it as PNG in `charts/` in the workspace and shows it in the chat.
+- `stock_quote` is also available to every model with the Web switch on (before, only to Apple's models as helpers). Apple's models as helpers now get `stock_quote` and `calculate`.
+
 ## [1.2.0] - 2026-12-08
 
 ### Added

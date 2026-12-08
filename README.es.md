@@ -28,6 +28,7 @@ Ejecuta tus modelos en un Mac mini / Mac Studio con oMLX y úsalos desde el port
 - **Coordinar**: el modelo con el que hablas planifica y revisa, y un modelo ayudante (se elige junto al interruptor) hace el trabajo, varias tareas en paralelo. El modelo pequeño de Apple (`system`) puede ser el ayudante para datos de bolsa: solo recibe una herramienta `stock_quote` que devuelve una línea por índice o acción, así que le basta su contexto pequeño.
 - **Tareas programadas**: por ejemplo "¿cómo van las bolsas del mundo?" de lunes a viernes a las 9:00, cada vez en una conversación nueva, con aviso de macOS opcional y la respuesta guardada en tu carpeta de trabajo. Solo funcionan con la app abierta y nunca cargan un modelo de oMLX por su cuenta: una tarea que no se pudo hacer a su hora espera a que la ejecutes o la saltes.
 - **Copiar la conversación entera** en Markdown (con herramientas y resultados), seleccionar texto con el ratón, y copiar, editar o volver a enviar cualquiera de tus preguntas.
+- **Calculadora, cotizaciones, históricos y gráficas**: todos los modelos tienen una herramienta `calculate` para hacer cuentas exactas. Con Web activado, también pueden consultar la cotización de un índice o una acción, su histórico (de 5 días a toda su historia) y una gráfica, que se guarda en tu carpeta de trabajo y se muestra en el chat (Yahoo Finanzas, con la librería yfinance).
 - **Gestión de modelos**: cargar y liberar modelos, ver la memoria, y buscar y descargar modelos MLX de Hugging Face en el servidor.
 - **Traducción de documentos**: traduce un PDF o EPUB a cualquier idioma y recibe un PDF y/o EPUB con imágenes, índice y controles de calidad (detecta caracteres chinos/japoneses/coreanos colados y texto que falta, y reintenta).
 - **Arrancar oMLX a distancia** por SSH cuando el Mac servidor está encendido pero oMLX no está en marcha.
@@ -93,7 +94,7 @@ Se agradecen pull requests con idiomas nuevos.
 - Las herramientas de archivos del modelo están limitadas a la carpeta de trabajo; lo borrado va a la Papelera.
 - Las API keys de la nube solo se guardan en `config.json` (legible solo por tu usuario) y nunca se envían a la interfaz.
 - El navegador lateral guarda las sesiones que inicies en él. El modelo puede leer la página que tengas abierta y abrir otras, así que no inicies sesión ahí en sitios delicados (banco, correo).
-- `stock_quote` (la usan los modelos de Apple como ayudantes) envía el nombre del índice o la empresa a Yahoo Finanzas.
+- `stock_quote` y `stock_history` envían el nombre del índice o la empresa a Yahoo Finanzas.
 - El texto de páginas web y archivos se pasa al modelo como datos; aun así, revisa lo que hacen los agentes con tus archivos.
 
 ## Cambios

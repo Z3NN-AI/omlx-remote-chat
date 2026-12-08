@@ -219,8 +219,9 @@ const isFileTool = name => toolNames(S.cfg.file_tools).has(name);
 const isSkillTool = name => toolNames(S.cfg.skill_tools).has(name);
 const isBrowserTool = name => toolNames(S.cfg.browser_tools).has(name);
 const isImageTool = name => toolNames(S.cfg.image_tools).has(name);
-const isQuoteTool = name => toolNames(S.cfg.quote_tools).has(name);
-// Apple's models have a tiny context: as helpers they get one tool and a two-line prompt.
+const isFinanceTool = name => toolNames(S.cfg.quote_tools).has(name) || toolNames(S.cfg.history_tools).has(name);
+const isCalcTool = name => toolNames(S.cfg.calc_tools).has(name);
+// Apple's models have a tiny context: as helpers they get two small tools and a two-line prompt.
 const isTiny = id => info(id).provider === 'apple';
 
 // ---------- scheduled tasks ----------
@@ -408,7 +409,7 @@ const DELEGATE_TOOL = { type: 'function', function: {
     task: { type: 'string', description: 'The task, with its context and the expected result.' } }, required: ['task'] } } };
 const WORKER_ROUNDS = 30;
 const TINY_ROUNDS = 3;
-const TINY_NOTE = 'Do the task with your tool and answer in one or two short sentences with the figures it gave you. Never invent figures.';
+const TINY_NOTE = 'Do the task with your tools and answer in one or two short sentences with the figures it gave you. Never invent figures.';
 
 // The helper model: the one chosen in Settings, else a model loaded in oMLX, else the coordinator itself.
 function workerModel(prefs) {
@@ -417,7 +418,7 @@ function workerModel(prefs) {
 }
 
 const coordNote = prefs => isTiny(workerModel(prefs)) ? `## You are the coordinator
-A small helper model (${modelName(workerModel(prefs))}) looks up market data for you with delegate_task. It has a tiny memory and only one tool: stock_quote (latest price, change and date of one index or share).
+A small helper model (${modelName(workerModel(prefs))}) looks up market data for you with delegate_task. It has a tiny memory and only two tools: stock_quote (latest price, change and date of one index or share) and calculate (exact arithmetic).
 - Give it one index or share per task, in one short sentence, e.g. "Latest close of the Nikkei 225, with its change and date." Delegate all of them in the same turn so they run in parallel.
 - It cannot search the web, read pages or write files: you do the rest (comparisons, summaries, files).
 - Check each report: if it has no figures or looks wrong, ask again or say the data is missing. Never invent figures.` : `## You are the coordinator
@@ -445,7 +446,7 @@ async function runWorker(args, run, el) {
   let last = null;
   try {
     for (let round = 0; round <= rounds; round++) {
-      sub.tools = round >= rounds ? [] : tiny ? [...(S.cfg.quote_tools || [])] : activeTools(sub.prefs);
+      sub.tools = round >= rounds ? [] : tiny ? [...(S.cfg.quote_tools || []), ...(S.cfg.calc_tools || [])] : activeTools(sub.prefs);
       last = await streamOnce(c, sub, sub.tools);
       c.messages.push(last);
       if (!last.tool_calls?.length || run.abort.signal.aborted) break;
@@ -464,13 +465,15 @@ async function runWorker(args, run, el) {
 
 function activeTools(prefs = S.prefs) {
   if (prefs.coord) {   // the coordinator delegates; it only reads files and skills to check the work
-    const tools = [DELEGATE_TOOL];
+    const tools = [DELEGATE_TOOL, ...(S.cfg.calc_tools || [])];
     if (prefs.files) tools.push(...(S.cfg.file_tools || []));
     if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
     return tools;
   }
   const up = omlxUp();   // web search and MCP tools run on the oMLX server
   const tools = prefs.web && up ? [...WEB_TOOLS] : [];
+  tools.push(...(S.cfg.calc_tools || []));   // exact sums, always
+  if (prefs.web) tools.push(...(S.cfg.quote_tools || []), ...(S.cfg.history_tools || []));   // market data from Yahoo Finance
   if (prefs.files) tools.push(...(S.cfg.file_tools || []));
   if (prefs.files && S.cfg.images) tools.push(...(S.cfg.image_tools || []));   // saved in the workspace
   if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
@@ -836,8 +839,9 @@ function toolEl(tc, result, running) {
     + `<code class="args">${esc(args)}</code>${icon('chevron-down', 'chev')}</summary><pre class="tool-body"></pre>`;
   $('.tool-body', d).textContent = result ?? t('tool.running');
   if (typeof result === 'string' && result.startsWith('Error')) d.classList.add('err');
-  // an image made with Image Playground is shown under its tool call
-  const img = isImageTool(tc.function.name) && typeof result === 'string' && result.match(/\(full path: (.+?\.png)\)/);
+  // an image made with Image Playground, or a chart, is shown under its tool call
+  const img = (isImageTool(tc.function.name) || isFinanceTool(tc.function.name)) && typeof result === 'string'
+    && result.match(/\(full path: (.+?\.png)\)/);
   if (img) {
     const wrap = document.createElement('div');
     wrap.className = 'tool-image';
@@ -1252,7 +1256,8 @@ async function runTool(tc, run) {
     else if (isSkillTool(name)) content = (await local('/skills/run', { root: run.prefs.skillsDir, name, args })).result;
     else if (name === 'delegate_task') content = await runWorker(args, run, el);
     else if (isImageTool(name)) content = (await local('/images/run', { root: run.prefs.workspace, args })).result;
-    else if (isQuoteTool(name)) content = (await local('/quotes/run', { args })).result;
+    else if (isFinanceTool(name)) content = (await local('/quotes/run', { name, root: run.prefs.workspace, args })).result;
+    else if (isCalcTool(name)) content = (await local('/calc/run', { args })).result;
     else if (isBrowserTool(name)) { content = (await local('/browser/tool', { name, args })).result; pollBrowser(); }
     else {
       const route = run.prefs.web ? WEB_ROUTES[name] : null;
