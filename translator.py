@@ -4,7 +4,9 @@ Pipeline: extract Markdown with images (pymupdf4llm) -> split into chunks -> tra
 chunk with the model (with quality checks and retries) -> build a PDF (pymupdf.Story) and/or
 an EPUB (zip).
 """
+import hashlib
 import html
+import json
 import re
 import shutil
 import tempfile
@@ -25,6 +27,8 @@ CHUNK_CHARS = 4000      # size of each chunk sent to the model
 WORKERS = 3             # chunks translated in parallel (oMLX batches them)
 OUT_DIR = Path.home() / "Downloads"
 JOBS = {}
+_client_fn = None
+TR_DIR = None   # each job keeps its source and every translated chunk here, so it can resume after a restart
 
 PROMPT = (
     "You are a professional translator. Translate the Markdown text sent by the user into {lang}.\n"
@@ -129,8 +133,8 @@ def to_xhtml(body):
 
 
 class Job:
-    def __init__(self, data, name, lang, fmt, model, extra, client):
-        self.id = uuid.uuid4().hex[:10]
+    def __init__(self, data, name, lang, fmt, model, extra, client, job_id=None):
+        self.id = job_id or uuid.uuid4().hex[:10]
         self.data, self.name, self.lang, self.fmt = data, name, lang.strip(), fmt
         self.model, self.extra, self.client = model, extra, client
         self.status, self.phase, self.error = "running", "reading", None
@@ -149,8 +153,28 @@ class Job:
                 "total": self.total, "warnings": sorted(self.warnings, key=lambda w: w["chunk"]), "outputs": [str(p) for p in self.outputs], "started": self.started,
                 "elapsed": (self.finished or time.time()) - self.started}
 
+    # ---------- kept on disk ----------
+    @property
+    def dir(self):
+        return TR_DIR / self.id if TR_DIR else None
+
+    def save_meta(self):
+        if self.dir:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            meta = {**self.info(), "extra": self.extra, "finished": self.finished}
+            (self.dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False))
+
+    def chunk_file(self, idx):
+        return self.dir / "chunks" / f"{idx:05d}.json" if self.dir else None
+
     def run(self):
         tmp = Path(tempfile.mkdtemp(prefix="omlx-trad-"))
+        if self.dir and self.data is not None and not (self.dir / "source").exists():
+            self.dir.mkdir(parents=True, exist_ok=True)
+            (self.dir / "source").write_bytes(self.data)
+        if self.data is None and self.dir and (self.dir / "source").exists():   # resumed
+            self.data = (self.dir / "source").read_bytes()
+        self.save_meta()
         try:
             self.work(tmp)
             self.status, self.phase = "done", "done"
@@ -162,6 +186,10 @@ class Job:
             self.finished = time.time()
             self.data = None
             shutil.rmtree(tmp, ignore_errors=True)
+            if self.dir and self.status in ("done", "cancelled"):   # the chunks are no longer needed
+                shutil.rmtree(self.dir / "chunks", ignore_errors=True)
+                (self.dir / "source").unlink(missing_ok=True)
+            self.save_meta()
 
     # ---------- pasos ----------
     def work(self, tmp):
@@ -195,8 +223,19 @@ class Job:
         self.total = len(chunks)
         self.phase = "translating"
         results = [None] * len(chunks)
+        self.done, self.warnings = 0, []
+        for i, c in enumerate(chunks):   # chunks translated before the app was closed
+            saved = self.chunk_file(i)
+            if saved and saved.exists():
+                d = json.loads(saved.read_text())
+                if d.get("src") == hashlib.sha1(c.encode()).hexdigest():
+                    results[i] = d["out"]
+                    self.done += 1
+                    if d.get("issue"):
+                        self.warnings.append({"chunk": i + 1, "issue": d["issue"]})
+        self.save_meta()
         with ThreadPoolExecutor(WORKERS) as ex:
-            futures = {ex.submit(self.translate, c, i): i for i, c in enumerate(chunks)}
+            futures = {ex.submit(self.translate_saved, c, i): i for i, c in enumerate(chunks) if results[i] is None}
             try:
                 for fut in futures:
                     results[futures[fut]] = fut.result()
@@ -246,6 +285,20 @@ class Job:
         if not cjk_target and letters(src) > 300 and letters(out) < 0.45 * letters(src):
             return "short"
         return None
+
+    def translate_saved(self, text, idx):
+        """Translate a chunk and keep it on disk at once."""
+        n_warn = len(self.warnings)
+        out = self.translate(text, idx)
+        f = self.chunk_file(idx)
+        if f:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            issue = next((w["issue"] for w in self.warnings[n_warn:] if w["chunk"] == idx + 1), None)
+            f.write_text(json.dumps({"src": hashlib.sha1(text.encode()).hexdigest(), "out": out, "issue": issue},
+                                    ensure_ascii=False))
+        if self.done % 3 == 0:
+            self.save_meta()
+        return out
 
     def translate(self, text, idx, depth=0):
         out, issue = "", None
@@ -365,6 +418,49 @@ class Job:
 def start(data, name, lang, fmt, model, extra, client):
     job = Job(data, name, lang, fmt, model, extra, client)
     JOBS[job.id] = job
+    threading.Thread(target=job.run, daemon=True).start()
+    return job
+
+
+def setup(data_dir, client_fn):
+    """Load the jobs of earlier sessions: those that were running when the app closed can resume."""
+    global TR_DIR, _client_fn
+    TR_DIR = Path(data_dir) / "translations"
+    TR_DIR.mkdir(parents=True, exist_ok=True)
+    _client_fn = client_fn
+    metas = []
+    for d in TR_DIR.iterdir():
+        try:
+            metas.append(json.loads((d / "meta.json").read_text()))
+        except (OSError, ValueError):
+            shutil.rmtree(d, ignore_errors=True)
+    metas.sort(key=lambda m: m.get("started", 0))
+    for m in metas[:-20]:   # keep the last 20
+        shutil.rmtree(TR_DIR / m["id"], ignore_errors=True)
+    for m in metas[-20:]:
+        job = Job(None, m["name"], m["lang"], m["fmt"], m["model"], m.get("extra") or {}, None, job_id=m["id"])
+        job.status, job.phase, job.error = m["status"], m.get("phase") or m["status"], m.get("error")
+        job.pages, job.done, job.total = m.get("pages", 0), m.get("done", 0), m.get("total", 0)
+        job.warnings, job.outputs = m.get("warnings") or [], [Path(p) for p in m.get("outputs") or [] if Path(p).exists()]
+        job.started, job.finished = m.get("started", time.time()), m.get("finished")
+        if job.status == "running":   # the app was closed while it translated
+            job.status, job.phase = "interrupted", "interrupted"
+            job.finished = job.finished or time.time()
+        if job.status in ("interrupted", "error") and not (job.dir / "source").exists():
+            job.status, job.phase = "error", "error"
+            job.error = job.error or "the source file is gone"
+        JOBS[job.id] = job
+
+
+def resume(job_id):
+    job = JOBS.get(job_id)
+    if not job or job.status not in ("interrupted", "error") or not (job.dir and (job.dir / "source").exists()):
+        return None
+    client = _client_fn() if _client_fn else None
+    if client is None:
+        raise RuntimeError("not configured")
+    job.client, job.cancel, job.error = client, False, None
+    job.status, job.phase, job.started, job.finished = "running", "reading", time.time(), None
     threading.Thread(target=job.run, daemon=True).start()
     return job
 

@@ -357,6 +357,11 @@ function missingModels(task) {
 function checkTasks() {
   const now = Date.now();
   for (const task of S.tasks) {
+    if (task.running && !S.runs[task.chatId]) {   // cut while it ran (app closed, Mac off): offer it again
+      S.pending[task.id] = task.running;
+      delete task.running; save();
+      continue;
+    }
     if (!task.enabled || !task.days?.length || S.runs[task.chatId] || S.pending[task.id]) continue;
     const slot = lastSlot(task);
     if (!slot || slot <= (task.lastSlot || task.created || 0)) continue;
@@ -376,6 +381,7 @@ async function runTask(task, slot = Date.now(), show = false) {
     updated: Date.now(), messages: [{ role: 'user', content: task.prompt }] };
   S.chats.push(c);
   task.chatId = c.id;
+  task.running = slot;   // until it ends: if the app closes first, the task goes back to the pending bar
   if (show) S.currentId = c.id;
   save();
   let last;
@@ -392,6 +398,7 @@ async function runTask(task, slot = Date.now(), show = false) {
     catch (e) { toast(e.message, 'err'); }
   }
   if (task.notify) local('/notify', { title: task.name, text: answer || last?._error || t('tasks.noAnswer') }).catch(() => {});
+  delete task.running; save();
 }
 
 function renderTaskBar() {
@@ -1050,10 +1057,37 @@ function renderMessages() {
     }
   });
   if (run) box.appendChild(run.row);
+  else if (needsContinue(c)) {
+    const row = document.createElement('div');
+    row.className = 'task-due cut';
+    row.innerHTML = `${icon('circle-pause')}<span class="t">${t('msg.cut')}</span>
+      <button class="btn btn-small btn-accent">${icon('play')} ${t('msg.continue')}</button>`;
+    row.querySelector('button').onclick = () => continueTurn(c);
+    box.appendChild(row);
+  }
   enhanceCode(box); icons();
   box.scrollTop = box.scrollHeight;
   // images finish loading later: scroll to the bottom again
   box.querySelectorAll('img').forEach(img => img.addEventListener('load', () => { box.scrollTop = box.scrollHeight; }, { once: true }));
+}
+
+// A turn that was cut (the app closed, the Mac slept, the server fell): its last message still waits for an answer.
+function needsContinue(c) {
+  const last = c?.messages.at(-1);
+  return !!last && !S.runs[c.id] && (last.role === 'user' || last.role === 'tool'
+    || (last.role === 'assistant' && last.tool_calls?.length > 0));
+}
+
+async function continueTurn(c) {
+  // tool calls left without a result: tell the model, so it can run them again if they are still needed
+  const asked = [...c.messages].reverse().find(m => m.role === 'assistant' && m.tool_calls?.length);
+  const answered = new Set(c.messages.filter(m => m.role === 'tool').map(m => m.tool_call_id));
+  for (const tc of asked?.tool_calls || [])
+    if (!answered.has(tc.id)) c.messages.push({ role: 'tool', tool_call_id: tc.id,
+      content: 'Error: the app was closed before this tool finished. Run it again if it is still needed.' });
+  save();
+  try { await runTurn(c, S.prefs); }
+  catch (e) { toast(e.message, 'err'); renderMessages(); }
 }
 
 let stick = true;   // follow the end while text arrives, unless the user scrolls up
@@ -1745,7 +1779,7 @@ async function renderHfTasks() {
 }
 
 // ---------- document translation ----------
-const TR_STATUS = { running: 'busy', done: 'on', error: 'off', cancelled: 'off' };
+const TR_STATUS = { running: 'busy', done: 'on', error: 'off', cancelled: 'off', interrupted: 'off' };
 const TR = { file: null, lang: null, fmt: 'pdf', model: null, jobs: [], timer: null, prev: {} };
 
 // Translating needs no thinking: switch it off (or to the minimum) to go faster.
@@ -1851,6 +1885,7 @@ function renderJobs() {
       ${(j.warnings || []).length ? `<div class="warn-box"><b>${t('tr.checkChunks')}</b><br>${j.warnings.map(w => esc(t('tr.warning', { n: w.chunk, issue: t(`tr.issue.${w.issue}`) }))).join('<br>')}</div>` : ''}
       <div class="job-actions">
         ${j.status === 'running' ? `<button class="btn btn-small btn-danger" data-trcancel="${j.id}">${t('common.cancel')}</button>` : ''}
+        ${j.status === 'interrupted' || (j.status === 'error' && j.total) ? `<button class="btn btn-small btn-accent" data-trresume="${j.id}">${icon('play')} ${t('tr.resume', { done: j.done, total: j.total })}</button>` : ''}
         ${j.outputs.map(p => `<button class="btn btn-small" data-tropen="${esc(p)}">${icon('book-open')} ${t('tr.open', { fmt: p.endsWith('.epub') ? 'EPUB' : 'PDF' })}</button>`).join('')}
         ${j.outputs.length ? `<button class="btn btn-small" data-trreveal="${esc(j.outputs[0])}">${icon('folder-open')} ${t('tr.reveal')}</button>` : ''}
       </div></div>`;
@@ -2043,6 +2078,7 @@ function bind() {
     } else if (d.cancel) api(`/admin/api/hf/cancel/${encodeURIComponent(d.cancel)}`, { method: 'POST' }).then(renderHfTasks).catch(err => toast(err.message, 'err'));
     else if (d.rmtask) api(`/admin/api/hf/task/${encodeURIComponent(d.rmtask)}`, { method: 'DELETE' }).then(renderHfTasks).catch(err => toast(err.message, 'err'));
     else if (d.trcancel) local(`/translate/${d.trcancel}/cancel`, {}).then(pollJobs);
+    else if (d.trresume) local(`/translate/${d.trresume}/resume`, {}).then(pollJobs, err => toast(err.message, 'err'));
     else if (d.tropen) fetch(`/local/translate/open?path=${encodeURIComponent(d.tropen)}`, { method: 'POST' });
     else if (d.trreveal) fetch(`/local/translate/reveal?path=${encodeURIComponent(d.trreveal)}`, { method: 'POST' });
     else if (d.skedit) { skillEdit = S.skills.find(s => s.folder === d.skedit); renderSkills(); }

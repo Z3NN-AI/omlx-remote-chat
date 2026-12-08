@@ -335,3 +335,4 @@ details.plain > summary svg { width: 15px; height: 15px; }
 .task-due.job.error, .task-due.job.interrupted { border-color: var(--accent); }
 .job-bar { display: block; height: 4px; margin-top: 6px; border-radius: 2px; background: var(--border); overflow: hidden; }
 .job-bar span { display: block; height: 100%; background: var(--accent); transition: width .4s; }
+.task-due.cut { margin: 8px 0; }

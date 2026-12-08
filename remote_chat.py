@@ -471,6 +471,12 @@ class Handler(BaseHTTPRequestHandler):
             job = translator.start(self.body(), q["name"], q.get("lang") or "English", q.get("fmt", "pdf"),
                                    q["model"], json.loads(q.get("extra") or "{}"), omlx)
             return self.send_json(job.info())
+        if method == "POST" and len(parts) == 4 and parts[3] == "resume" and parts[2] in translator.JOBS:
+            try:
+                job = translator.resume(parts[2])
+            except RuntimeError as e:
+                return self.send_json({"error": {"message": str(e)}}, 503)
+            return self.send_json(job.info() if job else {"error": {"message": "cannot resume"}}, 200 if job else 409)
         if method == "POST" and len(parts) == 4 and parts[3] == "cancel" and parts[2] in translator.JOBS:
             job = translator.JOBS[parts[2]]
             job.cancel = True
@@ -557,6 +563,7 @@ def main():
     migrate_legacy()
     load_config()
     decisions.setup(DATA, lambda: omlx, notify)   # background decide jobs (resumable)
+    translator.setup(DATA, lambda: omlx)          # translations that were cut can resume
     global PORT
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
