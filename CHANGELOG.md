@@ -4,6 +4,9 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 ## [Unreleased]
 
+### Added
+- Listen to an answer: a speaker button under each answer reads it aloud on this Mac with Qwen3-TTS (1.7B VoiceDesign, 4-bit MLX, through mlx-audio), with a voice described in words. It speaks sentence by sentence while the next ones are made (the first one in about 10 s, including loading), turns titles, lists and tables into something that can be said, skips code and links, and stops when pressed again. Each reading runs in its own process that gives its memory back at the end; the model (~1.2 GB) is downloaded the first time.
+
 ## [1.3.0] - 2026-12-08
 
 ### Changed

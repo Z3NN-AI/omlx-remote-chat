@@ -43,6 +43,7 @@ import providers
 import quotes
 import skills
 import translator
+import tts
 import videos
 import workspace
 
@@ -133,7 +134,7 @@ def public_config():
         "images": images.available(), "image_tools": images.TOOLS, "quote_tools": quotes.TOOLS,
         "history_tools": quotes.HISTORY_TOOLS, "calc_tools": calc.TOOLS,
         "chart_tools": charts.TOOLS, "show_tools": browser.SHOW_TOOLS, "card_tools": cards.TOOLS,
-        "video_tools": videos.TOOLS, "decision_tools": (decisions.TOOLS + (decisions.PHOTO_TOOLS if photos.available() else [])) if omlx else [], "asr_tools": asr.TOOLS if asr.available() else [],
+        "video_tools": videos.TOOLS, "decision_tools": (decisions.TOOLS + (decisions.PHOTO_TOOLS if photos.available() else [])) if omlx else [], "asr_tools": asr.TOOLS if asr.available() else [], "tts": tts.available(),
     }
 
 
@@ -333,6 +334,27 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/local/charts/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": charts.run(req.get("root"), req.get("args") or {})})
+        if path.startswith("/local/tts"):   # reading answers aloud
+            parts = path.strip("/").split("/")   # local, tts, [stop | id], [piece]
+            if method == "POST" and len(parts) == 2:
+                req = self.json_body()
+                try:
+                    return self.send_json({"id": tts.start(req.get("text") or "", req.get("lang") or "")})
+                except ValueError as e:
+                    return self.send_json({"error": {"message": str(e)}}, 400)
+            if method == "POST" and parts[2:] == ["stop"]:
+                tts.stop_all()
+                return self.send_json({"ok": True})
+            if len(parts) == 3 and (st := tts.state(parts[2])):
+                return self.send_json(st)
+            if len(parts) == 4 and parts[3].isdigit() and (data := tts.piece(parts[2], parts[3])):
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return None
+            return self.send_json({"error": {"message": "not found"}}, 404)
         if path == "/local/calc/run" and method == "POST":
             return self.send_json({"result": calc.run(self.json_body().get("args") or {})})
         if path == "/local/image":  # show an image the model created (image files only)

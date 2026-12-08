@@ -289,7 +289,8 @@ const FEATURES = [
     ['decide', 'list-checks', ['files'], () => S.cfg.decision_tools?.length && hasDecisionModel()]]],
   ['videos', [
     ['videodl', 'download', ['web']], ['transcript', 'captions', ['web']],
-    ['transcribe', 'audio-lines', ['files'], () => S.cfg.asr_tools?.length]]],
+    ['transcribe', 'audio-lines', ['files'], () => S.cfg.asr_tools?.length],
+    ['listen', 'volume-2', [], () => S.cfg.tts]]],
   ['webfiles', [
     ['search', 'globe', ['web']], ['look', 'eye', ['web'], () => S.cfg.browser],
     ['show', 'panel-right', ['files'], () => S.cfg.browser],
@@ -1022,9 +1023,64 @@ function statsText(u) {
 function footEl(m) {
   const f = document.createElement('div');
   f.className = 'msg-foot';
-  f.innerHTML = `<button title="${t('msg.copyReply')}">${icon('copy')}</button><span>${esc(statsText(m._stats))}</span>`;
+  f.innerHTML = `<button title="${t('msg.copyReply')}">${icon('copy')}</button>`
+    + (S.cfg.tts && m.content ? `<button class="speak" title="${t('msg.listen')}">${icon('volume-2')}</button>` : '')
+    + `<span>${esc(statsText(m._stats))}</span>`;
   $('button', f).onclick = () => copyText(m.content || '');
+  const sp = $('.speak', f);
+  if (sp) { sp.onclick = () => speak(m, sp); if (SPEECH.msg === m) speakingLook(sp, true); }
   return f;
+}
+
+// ---------- listening to an answer (Qwen3-TTS on this Mac, piece by piece) ----------
+const SPEECH = { id: null, msg: null, btn: null, next: 0, audio: null, timer: null };
+
+function speakingLook(btn, on) {
+  btn.classList.toggle('on', on);
+  btn.title = on ? t('msg.stopListening') : t('msg.listen');
+  btn.innerHTML = icon(on ? 'square' : 'volume-2'); icons();
+  if (on) SPEECH.btn = btn;
+}
+
+async function speak(m, btn) {
+  const same = SPEECH.msg === m;
+  stopSpeech();
+  if (same) return;
+  SPEECH.msg = m; speakingLook(btn, true);
+  try { SPEECH.id = (await local('/tts', { text: m.content, lang: document.documentElement.lang })).id; }
+  catch (e) { toast(e.message, 'err'); stopSpeech(); return; }
+  toast(t('msg.listenStarting'), 'ok');
+  pollSpeech();
+}
+
+async function pollSpeech() {
+  const id = SPEECH.id;
+  if (!id) return;
+  let st;
+  try { st = await local(`/tts/${id}`); } catch { return stopSpeech(); }
+  if (id !== SPEECH.id) return;
+  if (st.error) { toast(st.error, 'err'); return stopSpeech(); }
+  if (!SPEECH.audio && SPEECH.next < st.ready) {   // play the next piece that is ready
+    const r = await fetch(`/local/tts/${id}/${SPEECH.next}`);
+    if (id !== SPEECH.id) return;
+    if (r.ok) {
+      const url = URL.createObjectURL(await r.blob());
+      SPEECH.audio = new Audio(url); SPEECH.next++;
+      SPEECH.audio.onended = SPEECH.audio.onerror = () => { URL.revokeObjectURL(url); SPEECH.audio = null; pollSpeech(); };
+      SPEECH.audio.play().catch(() => { SPEECH.audio = null; });
+    }
+  }
+  if (st.done && !SPEECH.audio && SPEECH.next >= st.ready) return stopSpeech();
+  clearTimeout(SPEECH.timer);
+  SPEECH.timer = setTimeout(pollSpeech, SPEECH.audio ? 800 : 400);
+}
+
+function stopSpeech() {
+  if (SPEECH.id) local('/tts/stop', {}).catch(() => {});
+  if (SPEECH.audio) { SPEECH.audio.pause(); SPEECH.audio = null; }
+  clearTimeout(SPEECH.timer);
+  if (SPEECH.btn) speakingLook(SPEECH.btn, false);
+  Object.assign(SPEECH, { id: null, msg: null, btn: null, next: 0 });
 }
 
 function appendAssistant(body, m, toolResults) {
