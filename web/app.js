@@ -242,7 +242,8 @@ const FEATURES = [
     ['files', 'folder-open', ['files']], ['images', 'image', ['files'], () => S.cfg.images],
     ['skills', 'sparkles', ['skills']]]],
   ['work', [
-    ['coord', 'network', ['coord']], ['tasks', 'alarm-clock', [], null, () => openTasks()],
+    ['research', 'telescope', ['research']], ['coord', 'network', ['coord']],
+    ['tasks', 'alarm-clock', [], null, () => openTasks()],
     ['translate', 'languages', [], null, () => openTranslate()], ['copy', 'clipboard-copy', [], null, null]]],
 ];
 
@@ -262,7 +263,7 @@ function openFeatures() {
   $('#modalBody').querySelectorAll('[data-feat]').forEach(b => b.onclick = () => {
     const [, , needs, , action] = FEATURES.flatMap(([, items]) => items).find(x => x[0] === b.dataset.feat);
     if (action) { closeModal(); return action(); }
-    needs.forEach(k => { S.prefs[k] = true; });   // switch on what it needs
+    needs.forEach(k => setToggle(k, true));   // switch on what it needs
     save(); renderTopbar(); closeModal();
     const input = $('#input');
     input.value = t(`feat.${b.dataset.feat}.ex`); autosize(); input.focus();
@@ -282,8 +283,9 @@ S.tasks = [];
 S.pending = {};   // task id -> the time it was due
 
 const weekday = d => new Date(2024, 0, d || 7).toLocaleDateString(S.prefs.lang || 'en', { weekday: 'short' });   // 1 Jan 2024 was a Monday
-const taskPrefs = task => ({ ...S.prefs, model: task.model, worker: task.worker || null, coord: !!task.coord, web: !!task.web,
-  files: !!task.files, skills: !!task.skills, mcp: !!task.mcp, think: 'auto', budget: null });
+const taskPrefs = task => ({ ...S.prefs, model: task.model, worker: task.worker || null, coord: !!task.coord,
+  research: !!task.research, web: !!(task.web || task.research), files: !!(task.files || task.research), skills: !!task.skills,
+  mcp: !!task.mcp, think: 'auto', budget: null });
 
 // The last time the task was due (ms), or 0.
 function lastSlot(task, now = new Date()) {
@@ -421,7 +423,7 @@ function renderTasks() {
   $('#tkNew').onclick = () => {
     const p = S.prefs;
     taskEdit = { id: uid(), name: '', prompt: '', time: '09:00', days: [1, 2, 3, 4, 5], model: p.model, worker: p.worker,
-      coord: p.coord, web: p.web, files: p.files, skills: p.skills, mcp: p.mcp, notify: true, saveFile: false,
+      coord: p.coord, research: p.research, web: p.web, files: p.files, skills: p.skills, mcp: p.mcp, notify: true, saveFile: false,
       enabled: true, created: Date.now() };
     renderTasks();
   };
@@ -455,7 +457,8 @@ const DELEGATE_TOOL = { type: 'function', function: {
     task: { type: 'string', description: 'The task, with its context and the expected result.' } }, required: ['task'] } } };
 const WORKER_ROUNDS = 30;
 const TINY_ROUNDS = 3;
-const TINY_NOTE = 'Do the task with your tools and answer in one or two short sentences with the figures it gave you. Never invent figures.';
+const TINY_NOTE = 'Do the task with your tools and answer in one or two short sentences with the figures it gave you. Never invent figures. '
+  + 'You only have stock_quote and calculate: if the task needs anything else (files, PDFs, web pages), answer only "I cannot do this task: I only have market quotes and a calculator."';
 
 // The helper model: the one chosen in Settings, else a model loaded in oMLX, else the coordinator itself.
 function workerModel(prefs) {
@@ -466,7 +469,7 @@ function workerModel(prefs) {
 const coordNote = prefs => isTiny(workerModel(prefs)) ? `## You are the coordinator
 A small helper model (${modelName(workerModel(prefs))}) looks up market data for you with delegate_task. It has a tiny memory and only two tools: stock_quote (latest price, change and date of one index or share) and calculate (exact arithmetic).
 - Give it one index or share per task, in one short sentence, e.g. "Latest close of the Nikkei 225, with its change and date." Delegate all of them in the same turn so they run in parallel.
-- It cannot search the web, read pages or write files: you do the rest (comparisons, summaries, files).
+- It cannot search the web, read pages, PDFs or files, or write files: never delegate those to it. Do them with your own tools, or tell the user that this needs another helper or Coordinate switched off.
 - Check each report: if it has no figures or looks wrong, ask again or say the data is missing. Never invent figures.` : `## You are the coordinator
 A helper model (${modelName(workerModel(prefs))}) does the hands-on work: web searches, reading pages, writing files. You plan, delegate with delegate_task and check the results.
 - Split the work into focused tasks. Give each one all the context it needs (the helper does not see this conversation), where to save its results and what to report back. Delegate independent tasks in the same turn so they run in parallel.
@@ -485,7 +488,8 @@ async function runWorker(args, run, el) {
   el.open = true; el.appendChild(box); el._sub = box; icons();
   const tiny = isTiny(worker);
   const sub = { chatId: run.chatId, abort: run.abort, row: run.row, body: $('.body', box), skills: run.skills, worker: true, tiny,
-    prefs: { ...structuredClone(run.prefs), model: worker, coord: false, think: 'auto', budget: null } };
+    prefs: { ...structuredClone(run.prefs), model: worker, coord: false, research: false, think: 'auto', budget: null,
+      web: run.prefs.web || run.prefs.research, files: run.prefs.files || run.prefs.research } };
   const rounds = tiny ? TINY_ROUNDS : WORKER_ROUNDS;
   const c = { messages: [{ role: 'user', content: String(args.task || '') }] };
   el._subRun = { model: worker, messages: c.messages };   // saved with the result, to show and copy it later
@@ -510,9 +514,11 @@ async function runWorker(args, run, el) {
 }
 
 function activeTools(prefs = S.prefs) {
+  if (prefs.research) prefs = { ...prefs, web: true, files: true };
   if (prefs.coord) {   // the coordinator delegates; it only reads files and skills to check the work
     const tools = [DELEGATE_TOOL, ...(S.cfg.calc_tools || [])];
     if (prefs.files) tools.push(...(S.cfg.file_tools || []));
+    if (prefs.files && S.cfg.browser) tools.push(...(S.cfg.show_tools || []));   // e.g. to open the final report
     if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
     return tools;
   }
@@ -578,7 +584,14 @@ const TOOL_TOGGLES = [   // [pref key, icon, pill label key, menu label key]
   ['skills', 'sparkles', 'chip.skills', 'menu.skills'],
   ['mcp', 'plug', null, 'chip.mcpTitle'],
   ['coord', 'network', 'chip.coord', 'chip.coordTitle'],
+  ['research', 'telescope', 'chip.research', 'chip.researchTitle'],
 ];
+// Research needs the web and the workspace: switching it on turns them on, switching them off turns it off.
+function setToggle(k, on) {
+  S.prefs[k] = on;
+  if (k === 'research' && on) S.prefs.web = S.prefs.files = true;
+  if ((k === 'web' || k === 'files') && !on) S.prefs.research = false;
+}
 const pillLabel = (key, lbl) => key === 'mcp' ? (S.mcpTools.length ? `MCP · ${S.mcpTools.length}` : 'MCP')
   : key === 'skills' && S.skills.length ? `${t(lbl)} · ${S.skills.length}` : t(lbl);
 
@@ -604,7 +617,7 @@ function renderTopbar() {
   tb.innerHTML = `${icon('brain')}<span class="name">${S.prefs.think === 'auto' ? t('think.reasoning') : levelLabel(S.prefs.think)}</span>${icon('chevron-down')}`;
   $('#thinkMenu').innerHTML = stops.map(s => `<div class="menu-item" data-level="${s}">${levelLabel(s)}${S.prefs.think === s ? icon('check', 'tick') : ''}</div>`).join('');
 
-  const usable = TOOL_TOGGLES.filter(([k]) => S.cfg.omlx || (k !== 'web' && k !== 'mcp'));   // web and MCP run on oMLX
+  const usable = TOOL_TOGGLES.filter(([k]) => S.cfg.omlx || !['web', 'mcp', 'research'].includes(k));   // web search and MCP run on oMLX
   // Always visible switches: filled and with a tick when on, grey when off. One click toggles.
   $('#toolPills').innerHTML = usable.map(([k, ic, lbl, title]) => {
     const on = !!S.prefs[k];
@@ -1045,10 +1058,38 @@ Available skills:
 ${list.map(s => `- ${s.name}: ${s.description}`).join('\n')}`;
 }
 
+// Research mode: plan, search in depth, keep notes in files (the context is limited), cross-check, write a report.
+function researchNote(p) {
+  const steps = p.coord ? `3. Delegate one task per sub-question, all in the same turn so they run in parallel. Ask each helper to \
+search with several queries and in several languages (English too), prefer primary sources, read at most about 8 pages, and \
+save its findings (facts, figures and dates, each with its URL) to research/<short-name>/<n>-<topic>.md. Its report only \
+needs the main points and the file.
+4. Read the helpers' files, not the web pages. If a sub-question is thin, contradictory or without sources, delegate a \
+follow-up task that says exactly what is missing.` : `3. For each sub-question, search with two or three different queries, also in English (and in the language of the \
+country or field when it matters). Prefer primary sources: official data, papers, filings, the people involved. Use news \
+and blogs mainly to find them.
+4. Your memory is limited: read at most about 10 pages in total. After each useful page, append its key facts, figures \
+and dates with the URL to research/<short-name>/notes.md (append_to_file). Write the report from those notes.`;
+  return `## Research mode
+Today is ${new Date().toLocaleDateString('en-CA')}. The user wants a researched answer with sources, not a quick one. Work like this:
+1. Split the question into 3–6 concrete sub-questions. Show this plan to the user in a few lines and go on at once, \
+without waiting for an answer.
+2. Choose a short folder name for this research: research/<short-name>/ in the workspace.
+${steps}
+5. Cross-check: a key claim needs two independent sources; when sources disagree, say so and give both. Say how recent \
+each figure is.
+6. Write research/<short-name>/report.md in the user's language: a title and the date; a summary of 5–8 points; one \
+section per sub-question with citations like [3]; what is uncertain or missing; and "Sources", a numbered list with the \
+title and URL of each. Never cite a page that was not read.
+7. ${S.cfg.browser ? 'Open the report with show_file. ' : ''}Then answer in the chat with the summary and the path of the report.`;
+}
+
 function systemPrompt(run) {
   if (run.tiny) return TINY_NOTE;
   const p = run.prefs;
-  return [p.system, p.coord ? coordNote(p) : '', run.worker ? WORKER_NOTE : '', p.files ? WORKSPACE_NOTE : '',
+  const research = p.research && !run.worker;
+  return [p.system, p.coord ? coordNote(p) : '', research ? researchNote(p) : '', run.worker ? WORKER_NOTE : '',
+    p.files || research ? WORKSPACE_NOTE : '',
     p.skills ? skillsNote(run.skills) : '',
     'Always answer in the language the user writes in.'].filter(Boolean).join('\n\n');
 }
@@ -1294,16 +1335,24 @@ function toolText(result) {
     : JSON.stringify(p)).join('\n');
 }
 
+// A model can repeat a call that fails, round after round: after this many failures the same call is not run again.
+const MAX_SAME_FAILS = 3;
+const isFailure = content => /^\s*Error\b/.test(content) || /^\s*\{\s*"ok"\s*:\s*false/.test(content);
+
 async function runTool(tc, run) {
   const el = toolEl(tc, null, true);
   run.body.appendChild(el); icons(); scrollBottom(run);
   let args = {};
   try { args = JSON.parse(tc.function.arguments || '{}'); } catch { /* empty arguments */ }
   const name = tc.function.name;
+  const key = `${name} ${JSON.stringify(args)}`;
+  run.fails ||= {};
   let content;
   try {
+    if (run.fails[key] >= MAX_SAME_FAILS)
+      content = `Error: this exact call already failed ${MAX_SAME_FAILS} times, so it was not run again. Change the arguments, use another tool, or tell the user what went wrong.`;
     // Only run tools that were offered in this turn (a model may invent or remember other names).
-    if (!toolNames(run.tools).has(name)) content = `Error: the tool ${name} is not available. Use only the tools you were given.`;
+    else if (!toolNames(run.tools).has(name)) content = `Error: the tool ${name} is not available. Use only the tools you were given.`;
     else if (isFileTool(name)) content = (await local('/files', { root: run.prefs.workspace, name, args })).result;
     else if (isSkillTool(name)) content = (await local('/skills/run', { root: run.prefs.skillsDir, name, args })).result;
     else if (name === 'delegate_task') content = await runWorker(args, run, el);
@@ -1333,6 +1382,7 @@ async function runTool(tc, run) {
   } catch (e) {
     content = `Error: ${e.name === 'TimeoutError' ? 'the tool took longer than 120 s' : e.name === 'AbortError' ? 'cancelled' : e.message}`;
   }
+  if (isFailure(content)) run.fails[key] = (run.fails[key] || 0) + 1;
   const done = toolEl(tc, content, false);
   if (el._sub) done.appendChild(el._sub);   // keep what the helper did, folded inside its task
   el.replaceWith(done);
@@ -1849,7 +1899,7 @@ function bind() {
       toggleMenu('#plusMenu', false);
       fileInput.click();
     } else if (it.dataset.toggle) {   // stays open, like the oMLX menu (the re-render detaches the clicked item)
-      e.stopPropagation(); S.prefs[it.dataset.toggle] = !S.prefs[it.dataset.toggle]; save(); renderTopbar();
+      e.stopPropagation(); setToggle(it.dataset.toggle, !S.prefs[it.dataset.toggle]); save(); renderTopbar();
     }
   };
   $('#workerBtn').onclick = () => toggleMenu('#workerMenu');
@@ -1859,7 +1909,7 @@ function bind() {
   };
   $('#toolPills').onclick = e => {
     const b = e.target.closest('[data-pill]');
-    if (b) { S.prefs[b.dataset.pill] = !S.prefs[b.dataset.pill]; save(); renderTopbar(); }
+    if (b) { setToggle(b.dataset.pill, !S.prefs[b.dataset.pill]); save(); renderTopbar(); }
   };
   document.addEventListener('click', e => { if (!e.target.closest('.pop')) closeMenus(); });
 

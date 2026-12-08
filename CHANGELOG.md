@@ -5,9 +5,12 @@ All notable changes to this project are listed here. Versions follow [semantic v
 ## [Unreleased]
 
 ### Changed
+- A tool call that already failed 3 times with exactly the same arguments is not run again: the model is told to change something or explain the problem. A model had repeated a failing call 24 times.
+- Apple's small models as helpers answer that they cannot do a task outside market quotes and sums, instead of inventing a result, and the coordinator is told not to give them files, PDFs or web pages.
 - Looking up a name prefers what matches it exactly and follows Yahoo's order, so "Google" is Alphabet and not an index about it; receipts of other countries and OTC listings come last.
 
 ### Added
+- "Research" switch: in-depth research with sources. The model splits the question into 3–6 parts, searches each with several queries and languages preferring primary sources, appends what it reads to notes in `research/<name>/` (so a long research does not depend on its memory), cross-checks and writes `report.md` with a summary, a section per part, what is uncertain and numbered sources, and opens it in the side browser. With Coordinate on, one helper per part researches in parallel and the coordinator reads their notes and asks for what is missing. It turns on Web and Folder, and can be used in scheduled tasks.
 - `calculate` tool for every model: exact arithmetic (sums, percentages, changes…) instead of doing it "in its head". Only numbers, operators and a few math functions are accepted; the expression is parsed, never run as code.
 - `stock_history` (with the Web switch on): closing prices of an index or share over 5 days to its whole history, with start, end, change, highest and lowest close and a short table, using the yfinance library. With `chart` it draws a line chart, saves it as PNG in `charts/` in the workspace and shows it in the chat.
 - `company_financials` (with Web on): a company's yearly or quarterly figures from its financial statements (revenue, profits, EBITDA, cash flow, free cash flow, buybacks, dividends, cash, debt, equity, shares and approximate earnings per share) plus market cap and P/E, from Yahoo Finance.
