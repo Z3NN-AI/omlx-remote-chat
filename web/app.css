@@ -330,3 +330,8 @@ details.plain > summary svg { width: 15px; height: 15px; }
 .feat .btn { align-self: flex-start; margin-top: auto; }
 .model-item.dec.off { opacity: .55; cursor: default; }
 .model-item.dec .tick { margin-left: auto; }
+#jobBar { display: flex; flex-direction: column; gap: 6px; padding: 8px 16px 0; }
+.task-due.job { border-color: var(--border); }
+.task-due.job.error, .task-due.job.interrupted { border-color: var(--accent); }
+.job-bar { display: block; height: 4px; margin-top: 6px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.job-bar span { display: block; height: 100%; background: var(--accent); transition: width .4s; }

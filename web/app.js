@@ -234,8 +234,40 @@ function decisionTools(prefs) {
   if (!ready.length || !omlxUp()) return [];
   const list = ready.map(m => `${m.id}${m.loaded ? ' (loaded)' : ''}`).join(', ');
   const pick = prefs.decisionModel ? ` The user chose ${prefs.decisionModel}: use it unless they name another.` : '';
-  return (S.cfg.decision_tools || []).map(x => ({ ...x, function: { ...x.function,
-    description: `${x.function.description} Decision models on the server: ${list}.${pick}` } }));
+  return (S.cfg.decision_tools || []).map(x => x.function.name !== 'decide' ? x : { ...x, function: { ...x.function,
+    description: `${x.function.description} Decision models on the server: ${list}.${pick}` } });
+}
+
+// ---------- background decide jobs: a progress bar for each, with stop / resume ----------
+let jobsTimer = null;
+async function pollJobs() {
+  let jobs = [];
+  try { jobs = (await local('/jobs')).jobs || []; } catch { return; }
+  S.jobs = jobs;
+  renderJobBar();
+  const active = jobs.some(j => j.status === 'running' || j.status === 'queued');
+  clearTimeout(jobsTimer);
+  jobsTimer = setTimeout(pollJobs, active ? 2000 : 30000);
+}
+
+function renderJobBar() {
+  const shown = (S.jobs || []).filter(j => j.status !== 'dismissed');
+  const mins = s => Math.max(1, Math.round(s / 60));
+  $('#jobBar').innerHTML = shown.map(j => {
+    const pct = j.total ? Math.round(100 * j.done / j.total) : 0;
+    const what = j.status === 'running' ? t('jobs.running', { done: fmtNum(j.done), total: fmtNum(j.total) })
+      + (j.eta != null ? ` · ${t('jobs.eta', { min: mins(j.eta) })}` : '')
+      : t(`jobs.${j.status}`, { done: fmtNum(j.done), total: fmtNum(j.total) });
+    const btns = (j.status === 'running' || j.status === 'queued' ? [['stop', 'jobs.stop']]
+      : j.status === 'done' ? [['reveal', 'jobs.reveal'], ['dismiss', 'jobs.dismiss']]
+      : [['resume', 'jobs.resume'], ['dismiss', 'jobs.dismiss']])
+      .map(([a, k]) => `<button class="btn btn-small ${a === 'resume' ? 'btn-accent' : ''}" data-job="${a}" data-id="${j.id}">${t(k)}</button>`).join('');
+    return `<div class="task-due job ${j.status}">${icon(j.status === 'running' ? 'loader-2' : j.status === 'done' ? 'check-circle' : 'list-checks', j.status === 'running' ? 'spin' : '')}
+      <span class="t"><b>${esc(j.name)}</b> · ${esc(what)}${j.error ? ` · ${esc(j.error)}` : ''}
+      <span class="job-bar"><span style="width:${pct}%"></span></span></span>${btns}</div>`;
+  }).join('');
+  $('#jobBar').classList.toggle('hidden', !shown.length);
+  icons();
 }
 const isVideoTool = name => toolNames(S.cfg.video_tools).has(name) || toolNames(S.cfg.asr_tools).has(name);
 const isImageTool = name => toolNames(S.cfg.image_tools).has(name);
@@ -1396,8 +1428,11 @@ async function runTool(tc, run) {
     else if (isCalcTool(name)) content = (await local('/calc/run', { args })).result;
     else if (isBrowserTool(name)) { content = (await local('/browser/tool', { name, args, root: run.prefs.workspace })).result; pollBrowser(); }
     else if (isChartTool(name)) content = (await local('/charts/run', { root: run.prefs.workspace, args })).result;
-    else if (isDecisionTool(name)) content = (await local('/decisions/run', { root: run.prefs.workspace, args,
-      model: run.prefs.decisionModel || null, noLoad: !!run.prefs.fromTask })).result;   // a scheduled task never loads a model on the server
+    else if (isDecisionTool(name)) {
+      content = (await local('/decisions/run', { name, root: run.prefs.workspace, args, model: run.prefs.decisionModel || null,
+        noLoad: !!run.prefs.fromTask, lang: document.documentElement.lang })).result;
+      pollJobs();   // a background job may have started
+    }   // a scheduled task never loads a model on the server
     else if (isVideoTool(name)) content = (await local('/videos/run', { name, root: run.prefs.workspace, args })).result;
     else if (isCardTool(name)) content = (await local('/cards/run', { root: run.prefs.workspace, args, lang: document.documentElement.lang })).result;
     else {
@@ -1964,6 +1999,13 @@ function bind() {
   $('#openSkills').onclick = openSkills;
   $('#openTasks').onclick = openTasks;
   $('#openFeatures').onclick = openFeatures;
+  $('#jobBar').onclick = async e => {
+    const b = e.target.closest('[data-job]');
+    if (!b) return;
+    await local(`/jobs/${b.dataset.job}`, { id: b.dataset.id }).catch(err => toast(err.message, 'err'));
+    pollJobs();
+  };
+  pollJobs();
   $('#taskBar').onclick = e => {
     const run = e.target.closest('[data-trun]'), skip = e.target.closest('[data-tskip]');
     const task = S.tasks.find(x => x.id === (run || skip)?.dataset[run ? 'trun' : 'tskip']);

@@ -303,17 +303,26 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"result": images.run(req.get("root"), req.get("args") or {})})
         if path == "/local/notify" and method == "POST":  # a macOS notification (scheduled tasks)
             req = self.json_body()
-            subprocess.Popen(["osascript", "-e", "on run argv", "-e",
-                              "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run",
-                              str(req.get("title") or APP_NAME)[:100], str(req.get("text") or "")[:300]])
+            notify(req.get("title"), req.get("text"))
             return self.send_json({"ok": True})
+        if path == "/local/jobs" and method == "GET":   # background decide jobs, for the progress bar
+            return self.send_json({"jobs": decisions.public_jobs()})
+        if path in ("/local/jobs/stop", "/local/jobs/resume", "/local/jobs/dismiss") and method == "POST":
+            act = {"stop": decisions.stop, "resume": decisions.resume, "dismiss": decisions.dismiss}[path.rsplit("/", 1)[1]]
+            return self.send_json({"ok": act(str(self.json_body().get("id") or ""))})
+        if path == "/local/jobs/reveal" and method == "POST":   # show the table in the Finder
+            job = next((j for j in decisions.public_jobs() if j["id"] == self.json_body().get("id")), None)
+            if job and Path(job["csv"]).exists():
+                subprocess.run(["open", "-R", job["csv"]])
+            return self.send_json({"ok": bool(job)})
         if path == "/local/quotes/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": quotes.run(req.get("name"), req.get("root"), req.get("args") or {})})
         if path == "/local/decisions/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": decisions.run(omlx, req.get("root"), req.get("args") or {},
-                                                           allow_load=not req.get("noLoad"), preferred=req.get("model"))})
+                                                           allow_load=not req.get("noLoad"), preferred=req.get("model"),
+                                                           lang=req.get("lang") or "en", name=req.get("name") or "decide")})
         if path == "/local/videos/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": videos.run(req.get("name"), req.get("root"), req.get("args") or {})})
@@ -536,9 +545,17 @@ def dock_identity():
         pass  # cosmetic only
 
 
+def notify(title, text):
+    """A macOS notification (the texts go as arguments, never inside the script)."""
+    subprocess.Popen(["osascript", "-e", "on run argv", "-e",
+                      "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run",
+                      str(title or APP_NAME)[:100], str(text or "")[:300]])
+
+
 def main():
     migrate_legacy()
     load_config()
+    decisions.setup(DATA, lambda: omlx, notify)   # background decide jobs (resumable)
     global PORT
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
