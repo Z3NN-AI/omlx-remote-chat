@@ -308,3 +308,7 @@ details.plain > summary svg { width: 15px; height: 15px; }
 .sub-agent { margin: 8px 10px 10px; padding: 10px 12px; border-left: 2px solid var(--accent); background: rgba(255,255,255,.02); border-radius: 0 10px 10px 0; }
 .sub-agent > .who { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
 .sub-agent > .who svg.lucide { width: 14px; height: 14px; }
+.row.user .msg-foot { margin-top: 4px; gap: 2px; opacity: 0; transition: opacity .15s; }
+.row.user:hover .msg-foot { opacity: 1; }
+.edit-q { width: min(640px, 100%); }
+.edit-q textarea { width: 100%; resize: vertical; margin-bottom: 8px; }

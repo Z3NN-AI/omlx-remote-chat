@@ -251,13 +251,12 @@ A coordinator gave you the task below. Do it with your tools. Your final message
 async function runWorker(args, run, el) {
   const worker = workerModel(run.prefs);
   if (!info(worker).cloud && !S.online) return 'Error: the oMLX server is offline, so the helper model cannot work.';
-  const box = document.createElement('div');
-  box.className = 'sub-agent';
-  box.innerHTML = `<div class="who">${icon('bot')}<span>${esc(modelName(worker))}</span></div><div class="body"></div>`;
+  const box = subAgentEl({ model: worker, messages: [] });
   el.open = true; el.appendChild(box); el._sub = box; icons();
   const sub = { chatId: run.chatId, abort: run.abort, row: run.row, body: $('.body', box), skills: run.skills, worker: true,
     prefs: { ...structuredClone(run.prefs), model: worker, coord: false, think: 'auto', budget: null } };
   const c = { messages: [{ role: 'user', content: String(args.task || '') }] };
+  el._subRun = { model: worker, messages: c.messages };   // saved with the result, to show and copy it later
   let last = null;
   try {
     for (let round = 0; round <= WORKER_ROUNDS; round++) {
@@ -478,6 +477,7 @@ const cur = () => S.chats.find(c => c.id === S.currentId);
 
 function renderChatList() {
   $('#chatTitle').textContent = cur()?.title || t('side.newChat');
+  $('#copyChatBtn').classList.toggle('hidden', !cur()?.messages.length);
   const list = [...S.chats].sort((a, b) => b.updated - a.updated);
   $('#chatList').innerHTML = list.map(c => `
     <div class="chat-item ${c.id === S.currentId ? 'active' : ''}" data-id="${c.id}">
@@ -487,6 +487,39 @@ function renderChatList() {
       <button class="del" data-del="${c.id}" title="${t('chat.delete')}">${icon('trash-2')}</button>
     </div>`).join('') || `<div class="empty-list">${t('chat.none')}</div>`;
   icons();
+}
+
+// The whole conversation as Markdown, with thinking, tool calls, results and the helper's work,
+// to paste it somewhere else (for example in a bug report).
+function chatMarkdown(c) {
+  const clip = (x, n) => x.length > n ? `${x.slice(0, n)}\n[… ${t('copy.more', { n: fmtNum(x.length - n) })}]` : x;
+  const fence = x => `\`\`\`\`\n${x}\n\`\`\`\``;
+  const quote = x => x.split('\n').map(l => `> ${l}`).join('\n');
+  const part = (msgs, who) => {
+    const results = {};
+    for (const m of msgs) if (m.role === 'tool') results[m.tool_call_id] = m;
+    const out = [];
+    for (const m of msgs) {
+      if (m.role === 'user') {
+        const files = (m._att || []).map(a => a.name).join(', ');
+        out.push(`### ${who}\n\n${m._text ?? (typeof m.content === 'string' ? m.content : '')}${files ? `\n\n(${t('copy.files')}: ${files})` : ''}`);
+      } else if (m.role === 'assistant') {
+        const p = [`### ${modelName(m._model)}`];
+        if (m._thinking) p.push(`${t('copy.thinking')}:\n${quote(clip(m._thinking.trim(), 3000))}`);
+        if (m.content) p.push(m.content);
+        for (const tc of m.tool_calls || []) {
+          const r = results[tc.id];
+          p.push(`**${t('copy.tool')}: \`${tc.function.name}\`**\n${fence(tc.function.arguments || '{}')}\n${t('copy.result')}:\n${fence(clip(toolText(r?.content ?? ''), 4000))}`);
+          if (r?._sub) p.push(quote(`**${t('copy.helper')}: ${modelName(r._sub.model)}**\n\n${part(r._sub.messages, t('copy.task'))}`));
+        }
+        if (m._error) p.push(`**Error:** ${m._error}`);
+        if (m._aborted) p.push(`(${t('msg.stopped')})`);
+        out.push(p.join('\n\n'));
+      }
+    }
+    return out.join('\n\n');
+  };
+  return `# ${c.title}\n\n${part(c.messages, t('copy.user'))}\n`;
 }
 
 // Rename a conversation in place (pencil button or double click).
@@ -532,7 +565,7 @@ function emptyState() {
     <div>${S.prefs.model ? t('empty.model', { model: `<b>${esc(modelName(S.prefs.model))}</b>` }) : t('empty.chooseModel')}</div></div>`;
 }
 
-function userEl(m) {
+function userEl(m, idx, busy) {
   const row = document.createElement('div');
   row.className = 'row user';
   const att = m._att || [];
@@ -545,7 +578,36 @@ function userEl(m) {
   }
   const text = m._text ?? (typeof m.content === 'string' ? m.content : '');
   if (text) row.insertAdjacentHTML('beforeend', `<div class="bubble">${esc(text)}</div>`);
+  if (idx == null) return row;
+  const f = document.createElement('div');
+  f.className = 'msg-foot';
+  f.innerHTML = `<button data-a="copy" title="${t('msg.copy')}">${icon('copy')}</button>`
+    + (busy ? '' : `<button data-a="edit" title="${t('msg.edit')}">${icon('pencil')}</button>`
+      + `<button data-a="again" title="${t('msg.again')}">${icon('rotate-ccw')}</button>`);
+  f.onclick = e => {
+    const a = e.target.closest('button')?.dataset.a;
+    if (a === 'copy') copyText(text);
+    else if (a === 'again') send({ idx, text, atts: msgAtts(m) });
+    else if (a === 'edit') editQuestion(row, m, idx, text);
+  };
+  row.appendChild(f);
   return row;
+}
+
+// The attachments of a sent question, in the shape of S.attachments (its parts come first in the content).
+const msgAtts = m => (m._att || []).map((a, i) => ({ ...a, part: m.content[i] }));
+
+// Edit a question in place; sending it removes everything below it.
+function editQuestion(row, m, idx, text) {
+  row.innerHTML = `<div class="edit-q"><textarea class="field" rows="3"></textarea>
+    <div class="toolbar"><small class="muted-txt">${t('msg.editHint')}</small><span class="spacer"></span>
+    <button class="btn" data-a="cancel">${t('common.cancel')}</button><button class="btn btn-accent" data-a="send">${t('composer.send')}</button></div></div>`;
+  const ta = $('textarea', row);
+  ta.value = text; ta.focus();
+  const go = () => { const v = ta.value.trim(); if (v || m._att?.length) send({ idx, text: v, atts: msgAtts(m) }); };
+  ta.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go(); } else if (e.key === 'Escape') renderMessages(); };
+  $('[data-a="cancel"]', row).onclick = () => renderMessages();
+  $('[data-a="send"]', row).onclick = go;
 }
 
 function assistantRow(model) {
@@ -589,6 +651,17 @@ function toolEl(tc, result, running) {
   return d;
 }
 
+// What the helper did for a delegate_task, shown inside the task card.
+function subAgentEl(sub) {
+  const box = document.createElement('div');
+  box.className = 'sub-agent';
+  box.innerHTML = `<div class="who">${icon('bot')}<span>${esc(modelName(sub.model))}</span></div><div class="body"></div>`;
+  const results = {};
+  for (const m of sub.messages) if (m.role === 'tool') results[m.tool_call_id] = m;
+  for (const m of sub.messages) if (m.role === 'assistant') appendAssistant($('.body', box), m, results);
+  return box;
+}
+
 function statsText(u) {
   if (!u) return '';
   const cached = u.prompt_tokens_details?.cached_tokens;
@@ -614,7 +687,12 @@ function appendAssistant(body, m, toolResults) {
     md.innerHTML = renderMd(m.content);
     body.appendChild(md);
   }
-  for (const tc of m.tool_calls || []) body.appendChild(toolEl(tc, toolResults[tc.id]?.content ?? t('tool.noResult'), false));
+  for (const tc of m.tool_calls || []) {
+    const r = toolResults[tc.id];
+    const el = toolEl(tc, r?.content ?? t('tool.noResult'), false);
+    if (r?._sub) el.appendChild(subAgentEl(r._sub));
+    body.appendChild(el);
+  }
   if (m._error) body.insertAdjacentHTML('beforeend', `<div class="err-box">${esc(m._error)}</div>`);
   if (m._aborted) body.insertAdjacentHTML('beforeend', `<div class="stopped">⏹ ${t('msg.stopped')}</div>`);
   if (!m.tool_calls?.length && (m.content || m._stats)) body.appendChild(footEl(m));
@@ -633,13 +711,13 @@ function renderMessages() {
   const toolResults = {};
   for (const m of msgs) if (m.role === 'tool') toolResults[m.tool_call_id] = m;
   let group = null;
-  for (const m of msgs) {
-    if (m.role === 'user') { group = null; box.appendChild(userEl(m)); }
+  msgs.forEach((m, i) => {
+    if (m.role === 'user') { group = null; box.appendChild(userEl(m, i, !!run)); }
     else if (m.role === 'assistant') {
       if (!group) { group = assistantRow(m._model); box.appendChild(group.row); }
       appendAssistant(group.body, m, toolResults);
     }
-  }
+  });
   if (run) box.appendChild(run.row);
   enhanceCode(box); icons();
   box.scrollTop = box.scrollHeight;
@@ -742,11 +820,13 @@ function setSendMode(stop) {
   icons();
 }
 
-async function send() {
+// edit = { idx, text, atts }: send an earlier question again (edited or not), removing everything from it on.
+async function send(edit) {
   if (S.runs[S.currentId]) return;
   const input = $('#input');
-  const text = input.value.trim();
-  if (!text && !S.attachments.length) return;
+  const text = edit ? edit.text : input.value.trim();
+  const atts = edit ? edit.atts : S.attachments;
+  if (!text && !atts.length) return;
   if (!S.cfg.configured) return openSetup();
   if (!S.prefs.model) return toast(t('toast.chooseModel'), 'warn');
   if (!info().id) return toast(t('toast.modelGone'), 'err');
@@ -754,16 +834,15 @@ async function send() {
 
   let c = cur();
   if (!c) {
-    c = { id: uid(), title: (text || S.attachments[0].name).slice(0, 60), created: Date.now(), updated: Date.now(), messages: [] };
+    c = { id: uid(), title: (text || atts[0].name).slice(0, 60), created: Date.now(), updated: Date.now(), messages: [] };
     S.chats.push(c); S.currentId = c.id;
   }
-  const atts = S.attachments;
+  if (edit) c.messages = c.messages.slice(0, edit.idx);
   const userMsg = { role: 'user', content: atts.length ? [...atts.map(a => a.part), ...(text ? [{ type: 'text', text }] : [])] : text };
   if (atts.length) { userMsg._att = atts.map(a => ({ name: a.name, kind: a.kind })); userMsg._text = text; }
   c.messages.push(userMsg);
   c.updated = Date.now();
-  input.value = ''; autosize();
-  S.attachments = []; renderAttachments();
+  if (!edit) { input.value = ''; autosize(); S.attachments = []; renderAttachments(); }
 
   // Each conversation works on its own, with the settings it had when the message was sent.
   const group = assistantRow(S.prefs.model);
@@ -786,7 +865,8 @@ async function send() {
       if (run.abort.signal.aborted) break;
     }
   } catch (e) {
-    if (!produced) {   // failed before anything arrived: undo the turn and give the text back
+    if (!produced && edit) toast(e.message, 'err');   // the question stays, to send it again
+    else if (!produced) {   // failed before anything arrived: undo the turn and give the text back
       c.messages.pop();
       if (!c.messages.length) { S.chats = S.chats.filter(x => x !== c); if (S.currentId === c.id) S.currentId = null; }
       if (S.currentId === c.id || S.currentId === null) {
@@ -987,7 +1067,7 @@ async function runTool(tc, run) {
   if (el._sub) done.appendChild(el._sub);   // keep what the helper did, folded inside its task
   el.replaceWith(done);
   icons(); scrollBottom(run);
-  return { role: 'tool', tool_call_id: tc.id, content };
+  return { role: 'tool', tool_call_id: tc.id, content, ...(el._subRun && { _sub: el._subRun }) };
 }
 
 // ---------- modals ----------
@@ -1462,6 +1542,7 @@ function bind() {
   $('#chatTitle').ondblclick = () => { if (cur()) startRename(cur().id); };
   $('#modelBtn').onclick = () => toggleMenu('#modelMenu');
   $('#browserBtn').onclick = toggleBrowser;
+  $('#copyChatBtn').onclick = () => { if (cur()) copyText(chatMarkdown(cur())); };
   $('#thinkBtn').onclick = () => toggleMenu('#thinkMenu');
   $('#plusBtn').onclick = () => toggleMenu('#plusMenu');
   $('#modelSearch').oninput = renderModelMenu;
