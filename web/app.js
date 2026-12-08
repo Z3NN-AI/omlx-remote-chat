@@ -240,14 +240,14 @@ function decisionTools(prefs) {
 
 // ---------- background decide jobs: a progress bar for each, with stop / resume ----------
 let jobsTimer = null;
-async function pollJobs() {
+async function pollDecideJobs() {
   let jobs = [];
   try { jobs = (await local('/jobs')).jobs || []; } catch { return; }
   S.jobs = jobs;
   renderJobBar();
   const active = jobs.some(j => j.status === 'running' || j.status === 'queued');
   clearTimeout(jobsTimer);
-  jobsTimer = setTimeout(pollJobs, active ? 2000 : 30000);
+  jobsTimer = setTimeout(pollDecideJobs, active ? 2000 : 30000);
 }
 
 function renderJobBar() {
@@ -1431,7 +1431,7 @@ async function runTool(tc, run) {
     else if (isDecisionTool(name)) {
       content = (await local('/decisions/run', { name, root: run.prefs.workspace, args, model: run.prefs.decisionModel || null,
         noLoad: !!run.prefs.fromTask, lang: document.documentElement.lang })).result;
-      pollJobs();   // a background job may have started
+      pollDecideJobs();   // a background job may have started
     }   // a scheduled task never loads a model on the server
     else if (isVideoTool(name)) content = (await local('/videos/run', { name, root: run.prefs.workspace, args })).result;
     else if (isCardTool(name)) content = (await local('/cards/run', { root: run.prefs.workspace, args, lang: document.documentElement.lang })).result;
@@ -2003,9 +2003,9 @@ function bind() {
     const b = e.target.closest('[data-job]');
     if (!b) return;
     await local(`/jobs/${b.dataset.job}`, { id: b.dataset.id }).catch(err => toast(err.message, 'err'));
-    pollJobs();
+    pollDecideJobs();
   };
-  pollJobs();
+  pollDecideJobs();
   $('#taskBar').onclick = e => {
     const run = e.target.closest('[data-trun]'), skip = e.target.closest('[data-tskip]');
     const task = S.tasks.find(x => x.id === (run || skip)?.dataset[run ? 'trun' : 'tskip']);
