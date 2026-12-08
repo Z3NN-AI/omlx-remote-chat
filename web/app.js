@@ -303,9 +303,13 @@ function renderTopbar() {
   $('#thinkMenu').innerHTML = stops.map(s => `<div class="menu-item" data-level="${s}">${levelLabel(s)}${S.prefs.think === s ? icon('check', 'tick') : ''}</div>`).join('');
 
   const usable = TOOL_TOGGLES.filter(([k]) => S.cfg.omlx || (k !== 'web' && k !== 'mcp'));   // web and MCP run on oMLX
-  $('#toolPills').innerHTML = usable.filter(([k]) => S.prefs[k]).map(([k, ic, lbl, title]) =>
-    `<span class="pill" title="${esc(k === 'files' ? t('chip.filesTitle', { path: S.prefs.workspace || '' }) : t(title))}">${icon(ic)}<span class="lbl">${esc(pillLabel(k, lbl))}</span>`
-    + `<button data-off="${k}" title="${t('common.remove')}">${icon('x')}</button></span>`).join('');
+  // Always visible switches: filled and with a tick when on, grey when off. One click toggles.
+  $('#toolPills').innerHTML = usable.map(([k, ic, lbl, title]) => {
+    const on = !!S.prefs[k];
+    const what = k === 'files' ? t('chip.filesTitle', { path: S.prefs.workspace || '' }) : t(title);
+    return `<button class="pill ${on ? 'on' : ''}" data-pill="${k}" aria-pressed="${on}" title="${esc(what)} · ${t(on ? 'pill.on' : 'pill.off')}">`
+      + `${icon(ic)}<span class="lbl">${esc(pillLabel(k, lbl))}</span>${on ? icon('check', 'tick') : ''}</button>`;
+  }).join('');
   $('#plusMenu').innerHTML = `
     <div class="menu-item" data-act="image">${icon('image')}${t('composer.image')}</div>
     <div class="menu-item" data-act="doc">${icon('file-text')}${t('composer.document')}</div>
@@ -1426,8 +1430,8 @@ function bind() {
     }
   };
   $('#toolPills').onclick = e => {
-    const b = e.target.closest('[data-off]');
-    if (b) { S.prefs[b.dataset.off] = false; save(); renderTopbar(); }
+    const b = e.target.closest('[data-pill]');
+    if (b) { S.prefs[b.dataset.pill] = !S.prefs[b.dataset.pill]; save(); renderTopbar(); }
   };
   document.addEventListener('click', e => { if (!e.target.closest('.pop')) closeMenus(); });
 
