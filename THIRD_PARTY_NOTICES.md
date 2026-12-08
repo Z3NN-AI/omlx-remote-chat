@@ -21,5 +21,7 @@ Python dependencies (installed by `install.sh`, not bundled):
 | [PyObjC](https://github.com/ronaldoussoren/pyobjc) | MIT |
 | [yfinance](https://github.com/ranaroussi/yfinance) | Apache-2.0 |
 | [Matplotlib](https://github.com/matplotlib/matplotlib) | Matplotlib License (PSF-based) |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Unlicense |
+| [mlx-audio](https://github.com/Blaizzy/mlx-audio) (Apple silicon) | MIT |
 
 oMLX is a separate project by its own authors ([jundot/omlx](https://github.com/jundot/omlx), Apache-2.0). This client only talks to its HTTP API.

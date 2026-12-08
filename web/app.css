@@ -318,3 +318,13 @@ details.plain > summary svg { width: 15px; height: 15px; }
 .task-due svg.lucide { width: 16px; height: 16px; color: var(--accent); }
 .blk-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; color: var(--muted); }
 .blk-row input[type=time] { width: auto; }
+.feat-group { margin: 18px 0 8px; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
+.feat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
+.feat { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; background: var(--side); }
+.feat-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.feat-head .t { font-weight: 550; margin-right: auto; }
+.feat-head svg.lucide { width: 17px; height: 17px; color: var(--accent); }
+.feat-need { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+.feat-desc { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.feat-ex { font-size: 12.5px; font-style: italic; color: var(--text); opacity: .85; }
+.feat .btn { align-self: flex-start; margin-top: auto; }

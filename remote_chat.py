@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
 
+import asr
 import browser
 import calc
 import cards
@@ -40,6 +41,7 @@ import providers
 import quotes
 import skills
 import translator
+import videos
 import workspace
 
 APP_NAME = "oMLX Remote Chat"
@@ -129,6 +131,7 @@ def public_config():
         "images": images.available(), "image_tools": images.TOOLS, "quote_tools": quotes.TOOLS,
         "history_tools": quotes.HISTORY_TOOLS, "calc_tools": calc.TOOLS,
         "chart_tools": charts.TOOLS, "show_tools": browser.SHOW_TOOLS, "card_tools": cards.TOOLS,
+        "video_tools": videos.TOOLS, "asr_tools": asr.TOOLS if asr.available() else [],
     }
 
 
@@ -306,6 +309,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/local/quotes/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": quotes.run(req.get("name"), req.get("root"), req.get("args") or {})})
+        if path == "/local/videos/run" and method == "POST":
+            req = self.json_body()
+            return self.send_json({"result": videos.run(req.get("name"), req.get("root"), req.get("args") or {})})
         if path == "/local/cards/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": cards.run(req.get("root"), req.get("args") or {}, req.get("lang") or "en")})

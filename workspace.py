@@ -21,11 +21,15 @@ TOOLS = [
         {"path": {"type": "string", "description": "Subfolder to list. Default: the workspace root."}}, []),
     _fn("read_file", "Read a text file (Markdown, txt, csv, json…) from the workspace.", {"path": _PATH}, ["path"]),
     _fn("write_file", "Create or overwrite a text file in the workspace. Missing parent folders are created "
-        "automatically. Always write the complete file content.",
+        "automatically. Always write the complete file content. To copy a file that exists, use copy_path "
+        "instead of writing it again.",
         {"path": _PATH, "content": {"type": "string", "description": "Full content of the file."}}, ["path", "content"]),
     _fn("append_to_file", "Append text to the end of a file in the workspace (creates it if missing).",
         {"path": _PATH, "content": {"type": "string", "description": "Text to append."}}, ["path", "content"]),
     _fn("create_folder", "Create a folder (and any missing parent folders) in the workspace.", {"path": _PATH}, ["path"]),
+    _fn("copy_path", "Copy a file or folder of the workspace exactly as it is (e.g. a transcript into another folder). "
+        "If the destination is a folder that exists, the copy goes inside it with the same name.",
+        {"source": _PATH, "destination": _PATH}, ["source", "destination"]),
     _fn("move_path", "Move or rename a file or folder inside the workspace.",
         {"source": _PATH, "destination": _PATH}, ["source", "destination"]),
     _fn("delete_path", "Move a file or folder of the workspace to the macOS Trash (recoverable).", {"path": _PATH}, ["path"]),
@@ -96,6 +100,21 @@ def run(root, name, args):
             p = _safe(root, args["path"])
             p.mkdir(parents=True, exist_ok=True)
             return f"OK: created folder {_rel(root, p)}/"
+        if name == "copy_path":
+            src, dst = _safe(root, args["source"]), _safe(root, args["destination"])
+            if not src.exists():
+                return f"Error: '{_rel(root, src)}' does not exist"
+            if src == root:
+                return "Error: the workspace folder itself cannot be copied"
+            if dst.is_dir():
+                dst = dst / src.name
+            if dst.exists():
+                return f"Error: '{_rel(root, dst)}' already exists; choose another name or delete it first"
+            if src.is_dir() and (dst == src or src in dst.parents):
+                return "Error: a folder cannot be copied inside itself"
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            (shutil.copytree if src.is_dir() else shutil.copy2)(str(src), str(dst))
+            return f"OK: copied {_rel(root, src)} → {_rel(root, dst)}"
         if name == "move_path":
             src, dst = _safe(root, args["source"]), _safe(root, args["destination"])
             if src == root:

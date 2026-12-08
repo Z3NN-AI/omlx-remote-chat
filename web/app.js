@@ -220,11 +220,55 @@ const isSkillTool = name => toolNames(S.cfg.skill_tools).has(name);
 const isBrowserTool = name => toolNames(S.cfg.browser_tools).has(name) || toolNames(S.cfg.show_tools).has(name);
 const isChartTool = name => toolNames(S.cfg.chart_tools).has(name);
 const isCardTool = name => toolNames(S.cfg.card_tools).has(name);
+const isVideoTool = name => toolNames(S.cfg.video_tools).has(name) || toolNames(S.cfg.asr_tools).has(name);
 const isImageTool = name => toolNames(S.cfg.image_tools).has(name);
 const isFinanceTool = name => toolNames(S.cfg.quote_tools).has(name) || toolNames(S.cfg.history_tools).has(name);
 const isCalcTool = name => toolNames(S.cfg.calc_tools).has(name);
 // Apple's models have a tiny context: as helpers they get two small tools and a two-line prompt.
 const isTiny = id => info(id).provider === 'apple';
+
+// ---------- features (what the app can do, with an example to try) ----------
+// [id, icon, switches it needs, when it is available, action instead of an example]
+const FEATURES = [
+  ['markets', [
+    ['quote', 'trending-up', ['web']], ['history', 'chart-line', ['web']],
+    ['financials', 'landmark', ['web']], ['card', 'layout-dashboard', ['web', 'files']]]],
+  ['numbers', [['calc', 'calculator', []], ['chart', 'chart-column', ['files']]]],
+  ['videos', [
+    ['videodl', 'download', ['web']], ['transcript', 'captions', ['web']],
+    ['transcribe', 'audio-lines', ['files'], () => S.cfg.asr_tools?.length]]],
+  ['webfiles', [
+    ['search', 'globe', ['web']], ['show', 'panel-right', ['files'], () => S.cfg.browser],
+    ['files', 'folder-open', ['files']], ['images', 'image', ['files'], () => S.cfg.images],
+    ['skills', 'sparkles', ['skills']]]],
+  ['work', [
+    ['coord', 'network', ['coord']], ['tasks', 'alarm-clock', [], null, () => openTasks()],
+    ['translate', 'languages', [], null, () => openTranslate()], ['copy', 'clipboard-copy', [], null, null]]],
+];
+
+function openFeatures() {
+  openModal('features', t('features.title'));
+  const sw = k => t(TOOL_TOGGLES.find(x => x[0] === k)?.[2] || 'chip.mcpTitle');
+  $('#modalBody').innerHTML = `<p class="intro">${t('features.intro')}</p>` + FEATURES.map(([group, items]) => `
+    <div class="feat-group">${t(`featg.${group}`)}</div>
+    <div class="feat-grid">${items.filter(([, , , ok]) => !ok || ok()).map(([id, ic, needs, , action]) => `
+      <div class="feat">
+        <div class="feat-head">${icon(ic)}<span class="t">${t(`feat.${id}.name`)}</span>
+          ${needs.map(k => `<span class="feat-need">${esc(sw(k))}</span>`).join('')}</div>
+        <div class="feat-desc">${t(`feat.${id}.desc`)}</div>
+        ${action === undefined ? `<div class="feat-ex">${esc(t(`feat.${id}.ex`))}</div>` : ''}
+        ${action === null ? '' : `<button class="btn btn-small" data-feat="${id}">${action ? t('features.open') : t('features.try')}</button>`}
+      </div>`).join('')}</div>`).join('');
+  $('#modalBody').querySelectorAll('[data-feat]').forEach(b => b.onclick = () => {
+    const [, , needs, , action] = FEATURES.flatMap(([, items]) => items).find(x => x[0] === b.dataset.feat);
+    if (action) { closeModal(); return action(); }
+    needs.forEach(k => { S.prefs[k] = true; });   // switch on what it needs
+    save(); renderTopbar(); closeModal();
+    const input = $('#input');
+    input.value = t(`feat.${b.dataset.feat}.ex`); autosize(); input.focus();
+  });
+  icons();
+}
 
 // ---------- scheduled tasks ----------
 // A task sends its request at a set time on the chosen days, in a new conversation, with its own model and switches.
@@ -475,10 +519,11 @@ function activeTools(prefs = S.prefs) {
   const up = omlxUp();   // web search and MCP tools run on the oMLX server
   const tools = prefs.web && up ? [...WEB_TOOLS] : [];
   tools.push(...(S.cfg.calc_tools || []));   // exact sums, always
-  if (prefs.web) tools.push(...(S.cfg.quote_tools || []), ...(S.cfg.history_tools || []), ...(S.cfg.card_tools || []));   // market data from Yahoo Finance
+  if (prefs.web) tools.push(...(S.cfg.quote_tools || []), ...(S.cfg.history_tools || []), ...(S.cfg.card_tools || []),
+    ...(S.cfg.video_tools || []));   // market data from Yahoo Finance; videos (yt-dlp)
   if (prefs.files) tools.push(...(S.cfg.file_tools || []));
   if (prefs.files && S.cfg.images) tools.push(...(S.cfg.image_tools || []));   // saved in the workspace
-  if (prefs.files) tools.push(...(S.cfg.chart_tools || []));
+  if (prefs.files) tools.push(...(S.cfg.chart_tools || []), ...(S.cfg.asr_tools || []));   // charts, transcribing files
   if (prefs.files && S.cfg.browser) tools.push(...(S.cfg.show_tools || []));   // workspace files in the side browser
   if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
   if (prefs.mcp && up) tools.push(...S.mcpTools.filter(x => !(prefs.web && WEB_ROUTES[x.function.name])));
@@ -981,7 +1026,10 @@ function renderAttachments() {
 // ---------- sending and streaming ----------
 // Extra system instructions when the model can use the workspace / skills.
 const WORKSPACE_NOTE = `You have a workspace folder on the user's computer and tools to manage it \
-(list_files, read_file, write_file, append_to_file, create_folder, move_path, delete_path). Paths are relative to that folder.
+(list_files, read_file, write_file, append_to_file, create_folder, copy_path, move_path, delete_path). Paths are \
+relative to that folder.
+- To copy or keep a file that already exists (a transcript, a chart…), use copy_path: never type its content again \
+with write_file, because a long text typed from memory comes out changed.
 - When the user asks you to create, extend or improve documents, save them as Markdown (.md) files organised in \
 topic folders, instead of only answering in the chat.
 - Before modifying an existing file, read it with read_file; use list_files to see what is there.
@@ -1264,6 +1312,7 @@ async function runTool(tc, run) {
     else if (isCalcTool(name)) content = (await local('/calc/run', { args })).result;
     else if (isBrowserTool(name)) { content = (await local('/browser/tool', { name, args, root: run.prefs.workspace })).result; pollBrowser(); }
     else if (isChartTool(name)) content = (await local('/charts/run', { root: run.prefs.workspace, args })).result;
+    else if (isVideoTool(name)) content = (await local('/videos/run', { name, root: run.prefs.workspace, args })).result;
     else if (isCardTool(name)) content = (await local('/cards/run', { root: run.prefs.workspace, args, lang: document.documentElement.lang })).result;
     else {
       const route = run.prefs.web ? WEB_ROUTES[name] : null;
@@ -1822,6 +1871,7 @@ function bind() {
   $('#openModels').onclick = openModels;
   $('#openSkills').onclick = openSkills;
   $('#openTasks').onclick = openTasks;
+  $('#openFeatures').onclick = openFeatures;
   $('#taskBar').onclick = e => {
     const run = e.target.closest('[data-trun]'), skip = e.target.closest('[data-tskip]');
     const task = S.tasks.find(x => x.id === (run || skip)?.dataset[run ? 'trun' : 'tskip']);

@@ -7,3 +7,5 @@ pyobjc-framework-Cocoa>=10.0
 anthropic>=2.0
 yfinance>=1.0
 matplotlib>=3.8
+yt-dlp>=2025.1
+mlx-audio>=0.6.10; platform_machine == "arm64"
