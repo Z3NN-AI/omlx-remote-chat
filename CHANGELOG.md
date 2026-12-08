@@ -9,6 +9,7 @@ All notable changes to this project are listed here. Versions follow [semantic v
 - Images with Apple's Image Playground: the model gets a `create_image` tool (with the workspace tools on). Image Playground opens with the model's description, in any language, already filled in; the image you pick is saved as PNG in the workspace and shown in the chat. It uses a small Swift helper (`helper/`) that `install.sh` builds when the Xcode command line tools are installed.
 - Apple's own models through `fm serve` (macOS 26+): `system` (on the Mac) and `pcc` (Private Cloud Compute), free and without a key. The address can point to this Mac or another Mac on the network.
 - Switch each cloud provider on or off from the model picker; the key is kept, and nothing is sent while it is off.
+- "Coordinate" switch: the chosen model plans, delegates self-contained tasks to a helper model with `delegate_task` (several run in parallel) and checks the results. The helper has the web, browser, workspace, skills and MCP tools; its work is shown folded inside each task. Choose the helper in Settings (by default, the model loaded in oMLX).
 
 ### Changed
 - The tool switches under the message box (Web, Folder, Skills, MCP) are always visible: filled with a tick when on, grey when off, one click toggles them.

@@ -305,3 +305,6 @@ details.plain > summary svg { width: 15px; height: 15px; }
 #browserBtn.active { color: var(--accent); }
 .tool-image { margin: 8px 0 4px; }
 .tool-image img { display: block; max-width: min(420px, 100%); border-radius: 12px; border: 1px solid var(--border); }
+.sub-agent { margin: 8px 10px 10px; padding: 10px 12px; border-left: 2px solid var(--accent); background: rgba(255,255,255,.02); border-radius: 0 10px 10px 0; }
+.sub-agent > .who { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+.sub-agent > .who svg.lucide { width: 14px; height: 14px; }

@@ -28,7 +28,7 @@ const S = {
   browser: { open: false, url: '', title: '' },   // side browser (native window only)
   online: null, modal: null, hfResults: [],
   prefs: { lang: null, model: null, think: 'auto', budget: null, mcp: true, web: false, files: true, skills: true,
-    workspace: null, skillsDir: null, system: '', showThinking: true, autoBrowser: true },
+    workspace: null, skillsDir: null, system: '', showThinking: true, autoBrowser: true, coord: false, worker: null },
 };
 
 // ---------- local server token ----------
@@ -219,7 +219,68 @@ const isSkillTool = name => toolNames(S.cfg.skill_tools).has(name);
 const isBrowserTool = name => toolNames(S.cfg.browser_tools).has(name);
 const isImageTool = name => toolNames(S.cfg.image_tools).has(name);
 
+// ---------- coordinator ----------
+// With "Coordinate" on, the chosen model plans and checks, and a helper model does the hands-on work.
+const DELEGATE_TOOL = { type: 'function', function: {
+  name: 'delegate_task',
+  description: 'Give a self-contained task to the helper model: a separate agent with web search, the side browser, '
+    + 'the workspace files, skills and MCP tools. It does not see this conversation, so include all the context it '
+    + 'needs, what to do, which files to read or write and what to report back. Independent tasks can be delegated '
+    + 'in parallel (several calls in one turn). Returns the helper\'s final report.',
+  parameters: { type: 'object', properties: {
+    task: { type: 'string', description: 'The task, with its context and the expected result.' } }, required: ['task'] } } };
+const WORKER_ROUNDS = 30;
+
+// The helper model: the one chosen in Settings, else a model loaded in oMLX, else the coordinator itself.
+function workerModel(prefs) {
+  if (prefs.worker && info(prefs.worker).id) return prefs.worker;
+  return S.models.find(m => !m.cloud && m.loaded && CHAT_TYPES.has(m.model_type))?.id || prefs.model;
+}
+
+const coordNote = prefs => `## You are the coordinator
+A helper model (${modelName(workerModel(prefs))}) does the hands-on work: web searches, reading pages, writing files. You plan, delegate with delegate_task and check the results.
+- Split the work into focused tasks. Give each one all the context it needs (the helper does not see this conversation), where to save its results and what to report back. Delegate independent tasks in the same turn so they run in parallel.
+- For research, ask for searches in several languages (for example English and Chinese as well as the user's language) and for everything saved to be written in the user's language, with its sources.
+- A report that says "done" is a claim, not a fact: check it. Read the files the helper wrote and verify that every point the user asked for is covered and backed by sources. If something is missing, wrong or unsupported, delegate a follow-up task that says exactly what to fix.
+- Keep your own reading small (reports and files, not whole web pages): your context is the expensive one.
+- When everything is verified, give the user a short summary and the list of files.`;
+
+const WORKER_NOTE = `## You are a helper agent
+A coordinator gave you the task below. Do it with your tools. Your final message is your report: what you did, what you found (with source URLs), which files you wrote and what you could not do. Never invent results.`;
+
+async function runWorker(args, run, el) {
+  const worker = workerModel(run.prefs);
+  if (!info(worker).cloud && !S.online) return 'Error: the oMLX server is offline, so the helper model cannot work.';
+  const box = document.createElement('div');
+  box.className = 'sub-agent';
+  box.innerHTML = `<div class="who">${icon('bot')}<span>${esc(modelName(worker))}</span></div><div class="body"></div>`;
+  el.open = true; el.appendChild(box); el._sub = box; icons();
+  const sub = { chatId: run.chatId, abort: run.abort, row: run.row, body: $('.body', box), skills: run.skills, worker: true,
+    prefs: { ...structuredClone(run.prefs), model: worker, coord: false, think: 'auto', budget: null } };
+  const c = { messages: [{ role: 'user', content: String(args.task || '') }] };
+  let last = null;
+  try {
+    for (let round = 0; round <= WORKER_ROUNDS; round++) {
+      sub.tools = round < WORKER_ROUNDS ? activeTools(sub.prefs) : [];
+      last = await streamOnce(c, sub, sub.tools);
+      c.messages.push(last);
+      if (!last.tool_calls?.length || run.abort.signal.aborted) break;
+      c.messages.push(...await Promise.all(last.tool_calls.map(tc => runTool(tc, sub))));
+    }
+  } catch (e) {
+    return `Error: the helper failed (${e.message}).`;
+  }
+  if (last?._error) return `Error: ${last._error}`;
+  return last?.content?.trim() || 'Error: the helper finished without a report.';
+}
+
 function activeTools(prefs = S.prefs) {
+  if (prefs.coord) {   // the coordinator delegates; it only reads files and skills to check the work
+    const tools = [DELEGATE_TOOL];
+    if (prefs.files) tools.push(...(S.cfg.file_tools || []));
+    if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
+    return tools;
+  }
   const up = omlxUp();   // web search and MCP tools run on the oMLX server
   const tools = prefs.web && up ? [...WEB_TOOLS] : [];
   if (prefs.files) tools.push(...(S.cfg.file_tools || []));
@@ -276,6 +337,7 @@ const TOOL_TOGGLES = [   // [pref key, icon, pill label key, menu label key]
   ['files', 'folder-open', 'chip.files', 'menu.files'],
   ['skills', 'sparkles', 'chip.skills', 'menu.skills'],
   ['mcp', 'plug', null, 'chip.mcpTitle'],
+  ['coord', 'network', 'chip.coord', 'chip.coordTitle'],
 ];
 const pillLabel = (key, lbl) => key === 'mcp' ? (S.mcpTools.length ? `MCP · ${S.mcpTools.length}` : 'MCP')
   : key === 'skills' && S.skills.length ? `${t(lbl)} · ${S.skills.length}` : t(lbl);
@@ -306,7 +368,8 @@ function renderTopbar() {
   // Always visible switches: filled and with a tick when on, grey when off. One click toggles.
   $('#toolPills').innerHTML = usable.map(([k, ic, lbl, title]) => {
     const on = !!S.prefs[k];
-    const what = k === 'files' ? t('chip.filesTitle', { path: S.prefs.workspace || '' }) : t(title);
+    const what = k === 'files' ? t('chip.filesTitle', { path: S.prefs.workspace || '' })
+      : k === 'coord' ? t(title, { model: modelName(workerModel(S.prefs)) || '?' }) : t(title);
     return `<button class="pill ${on ? 'on' : ''}" data-pill="${k}" aria-pressed="${on}" title="${esc(what)} · ${t(on ? 'pill.on' : 'pill.off')}">`
       + `${icon(ic)}<span class="lbl">${esc(pillLabel(k, lbl))}</span>${on ? icon('check', 'tick') : ''}</button>`;
   }).join('');
@@ -314,7 +377,7 @@ function renderTopbar() {
     <div class="menu-item" data-act="image">${icon('image')}${t('composer.image')}</div>
     <div class="menu-item" data-act="doc">${icon('file-text')}${t('composer.document')}</div>
     <div class="menu-sep"></div>
-    ${usable.map(([k, ic, , title]) => `<div class="menu-item" data-toggle="${k}">${icon(ic)}${t(title)}${k === 'mcp' && S.mcpTools.length ? ` <small>(${S.mcpTools.length})</small>` : ''}${S.prefs[k] ? icon('check', 'tick') : ''}</div>`).join('')}`;
+    ${usable.map(([k, ic, , title]) => `<div class="menu-item" data-toggle="${k}">${icon(ic)}${t(title, { model: modelName(workerModel(S.prefs)) || '?' })}${k === 'mcp' && S.mcpTools.length ? ` <small>(${S.mcpTools.length})</small>` : ''}${S.prefs[k] ? icon('check', 'tick') : ''}</div>`).join('')}`;
   renderModelMenu();
   renderCtx();
   icons();
@@ -509,7 +572,7 @@ function toolEl(tc, result, running) {
     const a = JSON.parse(args || '{}');
     args = a.source ? `${a.source} → ${a.destination}` : (a.path ?? a.query ?? a.url ?? a.name ?? (Object.keys(a).length ? JSON.stringify(a) : ''));
   } catch { /* as is */ }
-  d.innerHTML = `<summary>${running ? icon('loader-2', 'spin') : icon(isSkillTool(tc.function.name) ? 'sparkles' : 'wrench')}<span class="name">${esc(tc.function.name)}</span>`
+  d.innerHTML = `<summary>${running ? icon('loader-2', 'spin') : icon(isSkillTool(tc.function.name) ? 'sparkles' : tc.function.name === 'delegate_task' ? 'network' : 'wrench')}<span class="name">${esc(tc.function.name)}</span>`
     + `<code class="args">${esc(args)}</code>${icon('chevron-down', 'chev')}</summary><pre class="tool-body"></pre>`;
   $('.tool-body', d).textContent = result ?? t('tool.running');
   if (typeof result === 'string' && result.startsWith('Error')) d.classList.add('err');
@@ -652,7 +715,8 @@ ${list.map(s => `- ${s.name}: ${s.description}`).join('\n')}`;
 
 function systemPrompt(run) {
   const p = run.prefs;
-  return [p.system, p.files ? WORKSPACE_NOTE : '', p.skills ? skillsNote(run.skills) : '',
+  return [p.system, p.coord ? coordNote(p) : '', run.worker ? WORKER_NOTE : '', p.files ? WORKSPACE_NOTE : '',
+    p.skills ? skillsNote(run.skills) : '',
     'Always answer in the language the user writes in.'].filter(Boolean).join('\n\n');
 }
 
@@ -897,6 +961,7 @@ async function runTool(tc, run) {
     if (!toolNames(run.tools).has(name)) content = `Error: the tool ${name} is not available. Use only the tools you were given.`;
     else if (isFileTool(name)) content = (await local('/files', { root: run.prefs.workspace, name, args })).result;
     else if (isSkillTool(name)) content = (await local('/skills/run', { root: run.prefs.skillsDir, name, args })).result;
+    else if (name === 'delegate_task') content = await runWorker(args, run, el);
     else if (isImageTool(name)) content = (await local('/images/run', { root: run.prefs.workspace, args })).result;
     else if (isBrowserTool(name)) { content = (await local('/browser/tool', { name, args })).result; pollBrowser(); }
     else {
@@ -918,7 +983,9 @@ async function runTool(tc, run) {
   } catch (e) {
     content = `Error: ${e.name === 'TimeoutError' ? 'the tool took longer than 120 s' : e.name === 'AbortError' ? 'cancelled' : e.message}`;
   }
-  el.replaceWith(toolEl(tc, content, false));
+  const done = toolEl(tc, content, false);
+  if (el._sub) done.appendChild(el._sub);   // keep what the helper did, folded inside its task
+  el.replaceWith(done);
   icons(); scrollBottom(run);
   return { role: 'tool', tool_call_id: tc.id, content };
 }
@@ -1033,6 +1100,10 @@ function openSettings() {
       <input id="setBudget" class="field" type="number" min="0" step="256" placeholder="${t('settings.budgetPh')}" value="${S.prefs.budget ?? ''}">
       <small>${t('settings.budgetHint')}</small></label>
     <label class="check"><input id="setShowThink" type="checkbox" ${S.prefs.showThinking ? 'checked' : ''}> ${t('settings.showThinking')}</label>
+    <label class="blk">${t('settings.worker')}
+      <select id="setWorker" class="field"><option value="">${t('settings.workerAuto')}</option>
+        ${S.models.filter(m => CHAT_TYPES.has(m.model_type)).map(m => `<option value="${esc(m.id)}" ${m.id === S.prefs.worker ? 'selected' : ''}>${esc(m.label || m.id)}</option>`).join('')}</select>
+      <small>${t('settings.workerHint')}</small></label>
     ${S.cfg.browser ? `<label class="check"><input id="setAutoBrowser" type="checkbox" ${S.prefs.autoBrowser ? 'checked' : ''}> ${t('settings.autoBrowser')}</label>` : ''}
     <div class="toolbar"><small class="muted-txt">oMLX Remote Chat ${esc(S.cfg.version || '')}</small><span class="spacer"></span><button id="setSave" class="btn btn-accent">${t('common.save')}</button></div>
   </div>`;
@@ -1046,6 +1117,7 @@ function openSettings() {
     S.prefs.budget = b > 0 ? b : null;
     S.prefs.showThinking = $('#setShowThink').checked;
     if ($('#setAutoBrowser')) S.prefs.autoBrowser = $('#setAutoBrowser').checked;
+    S.prefs.worker = $('#setWorker').value || null;
     const lang = $('#setLang').value;
     if (lang !== S.prefs.lang) { S.prefs.lang = lang; await loadLang(lang); renderAll(); pollHealth(); }
     save(); closeModal(); toast(t('settings.saved'), 'ok');
