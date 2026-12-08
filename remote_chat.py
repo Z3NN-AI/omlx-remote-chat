@@ -34,6 +34,7 @@ import httpx
 import asr
 import browser
 import calc
+import decisions
 import cards
 import charts
 import images
@@ -131,7 +132,7 @@ def public_config():
         "images": images.available(), "image_tools": images.TOOLS, "quote_tools": quotes.TOOLS,
         "history_tools": quotes.HISTORY_TOOLS, "calc_tools": calc.TOOLS,
         "chart_tools": charts.TOOLS, "show_tools": browser.SHOW_TOOLS, "card_tools": cards.TOOLS,
-        "video_tools": videos.TOOLS, "asr_tools": asr.TOOLS if asr.available() else [],
+        "video_tools": videos.TOOLS, "decision_tools": decisions.TOOLS if omlx else [], "asr_tools": asr.TOOLS if asr.available() else [],
     }
 
 
@@ -309,6 +310,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/local/quotes/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": quotes.run(req.get("name"), req.get("root"), req.get("args") or {})})
+        if path == "/local/decisions/run" and method == "POST":
+            req = self.json_body()
+            return self.send_json({"result": decisions.run(omlx, req.get("root"), req.get("args") or {},
+                                                           allow_load=not req.get("noLoad"))})
         if path == "/local/videos/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": videos.run(req.get("name"), req.get("root"), req.get("args") or {})})
