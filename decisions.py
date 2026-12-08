@@ -62,6 +62,9 @@ TOOLS = [{"type": "function", "function": {
         "detail": {"type": "string", "enum": ["low", "medium", "high"],
                    "description": "Photos and video frames. low: 3 times faster, enough for what is in the picture. "
                                   "medium (default). high: small details such as faces, expressions or text."},
+        "limit": {"type": "integer", "description": "Only this many items, e.g. 20 to try it on part of a big "
+                                                   "folder. With random, a random sample."},
+        "random": {"type": "boolean", "description": "With limit: pick the items at random instead of the first ones."},
         "pages": {"type": "string", "description": "PDF pages, e.g. '1-40'. Default: all."},
         "pdf_as": {"type": "string", "enum": ["auto", "text", "image"],
                    "description": "How the model sees PDF pages. auto (default): the text, or the image when a page "
@@ -106,6 +109,8 @@ def run(client, root, args, allow_load=True, preferred=None, lang="en", name="de
     if out.exists() and len(specs) > SYNC_MAX and _first_line(out) != _header(questions):
         return f"Error: {out.relative_to(folder)} already has a table with other questions: choose another name."
     if len(specs) > SYNC_MAX or any(s["kind"] == "video" for s in specs):
+        if args.get("random") and args.get("limit"):
+            args = {**args, "_only": [x["label"] for x in specs]}
         return start_job(folder, args, questions, model, out, len(specs), allow_load, lang)
     t0, loader = time.time(), Loader()
     try:
@@ -173,6 +178,17 @@ def _specs(folder, args):
             specs += [{"label": f"{name} #{i + 1}", "kind": "text", "text": p} for i, p in enumerate(parts)]
         else:
             raise ValueError(f"'{name}' is not an image, video, PDF or text file")
+    if args.get("_only"):   # a random sample already chosen (so a resumed job asks about the same items)
+        only = set(args["_only"])
+        specs = [x for x in specs if x["label"] in only]
+    limit = int(args.get("limit") or 0)
+    if 0 < limit < len(specs) and not args.get("_only"):
+        if args.get("random"):
+            import random
+            keep = set(random.sample(range(len(specs)), limit))
+            specs = [x for i, x in enumerate(specs) if i in keep]
+        else:
+            specs = specs[:limit]
     if len(specs) > MAX_ITEMS:
         raise ValueError(f"{len(specs):,} items: the limit is {MAX_ITEMS:,}; give a smaller folder or fewer pages")
     return specs
