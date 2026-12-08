@@ -100,6 +100,10 @@ PHOTO_TOOLS = [{"type": "function", "function": {
                                                  "yes/no questions."},
         "album": {"type": "string", "description": "Album title, e.g. 'Dogs'."}},
         "required": ["table", "question", "album"]}}}]
+PHOTO_TOOLS.append({"type": "function", "function": {
+    "name": "photos_albums",
+    "description": "List the albums of the user's Photos app, with how many photos and videos each has.",
+    "parameters": {"type": "object", "properties": {}}}})
 NAMES = {t["function"]["name"] for t in TOOLS + PHOTO_TOOLS}
 
 JOBS_DIR = None
@@ -114,6 +118,17 @@ def run(client, root, args, allow_load=True, preferred=None, lang="en", name="de
         return jobs_tool(args)
     if name == "photos_album":
         return album_tool(_root(root), args)
+    if name == "photos_albums":
+        try:
+            found = photos.albums()
+        except RuntimeError as e:
+            return f"Error: {e}"
+        total = len(photos.list_assets(None, media="all"))
+        mine = [a for a in found if not a.get("smart")]
+        auto = [a for a in found if a.get("smart")]
+        return (f"The library has {total} photos and videos (use photos: 'all').\n"
+                f"Albums made by the user: " + (", ".join(f"{a['title']} ({a['count']})" for a in mine) or "none") +
+                "\nAlbums made by Photos: " + (", ".join(f"{a['title']} ({a['count']})" for a in auto) or "none"))
     if client is None:
         return "Error: there is no oMLX server configured."
     folder = _root(root)
@@ -132,20 +147,21 @@ def run(client, root, args, allow_load=True, preferred=None, lang="en", name="de
         if args.get("random") and args.get("limit"):
             args = {**args, "_only": [x["label"] for x in specs]}
         return start_job(folder, args, questions, model, out, len(specs), allow_load, lang)
-    t0, loader = time.time(), Loader()
+    t0, loader, unread = time.time(), Loader(), 0
     loader.plan = specs
     try:
         with _Table(out, questions, fresh=True) as table:
             for spec in specs:
                 content, snippet = loader.load(spec)
                 if content is None:
+                    unread += 1
                     continue
                 table.add(spec["label"], snippet, _ask(client, model, questions, content))
     except RuntimeError as e:
         return f"Error: {e}"
     finally:
         loader.close()
-    return _summary(model, questions, _read_rows(out, questions), time.time() - t0, out.relative_to(folder))
+    return _summary(model, questions, _read_rows(out, questions), time.time() - t0, out.relative_to(folder), unread)
 
 
 def _root(root):
@@ -507,6 +523,8 @@ def _run_job(job):
                 content, snippet = loader.load(spec)
                 if content is not None:
                     table.add(spec["label"], snippet, _ask(client, job["model"], questions, content))
+                else:
+                    job["unread"] = job.get("unread", 0) + 1
                 n += 1
                 job["done"] += 1
                 job["eta"] = round((time.time() - t0) / n * (len(todo) - n))
@@ -515,7 +533,7 @@ def _run_job(job):
         if job["status"] == "running":
             job["status"] = "done"
             job["summary"] = _summary(job["model"], questions, _read_rows(out, questions), time.time() - t0,
-                                      out.relative_to(folder))
+                                      out.relative_to(folder), job.get("unread", 0))
     except Exception as e:   # the job must end with a clear state whatever happens
         job.update(status="error", error=str(e))
     finally:
@@ -674,8 +692,13 @@ def _answers(data):
     return out
 
 
-def _summary(model, questions, rows, secs, path):
+def _summary(model, questions, rows, secs, path, unread=0):
+    if unread and not rows:
+        return (f"Error: none of the {unread} items could be read (photos the Photos app did not give, files that "
+                "could not be opened), so nothing was classified. This says nothing about what they show.")
     lines = [f"{model}: {len(rows)} items in {secs:.1f} s. The whole table is in {path}."]
+    if unread:
+        lines.append(f"({unread} items could not be read and are not in the table.)")
     for q in questions:
         vals = [r[2].get(q["name"], {}) for r in rows]
         if q["type"] == "choice":

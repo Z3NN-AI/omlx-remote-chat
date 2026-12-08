@@ -6,7 +6,6 @@
 //   PhotosHelper albums <out.json>                 out: {ok, albums: [{title, count}]}
 //   PhotosHelper export <request.json> <out.json>  request: {ids, side, dir}: one JPEG per photo, named by its index
 //   PhotosHelper album <request.json> <out.json>   request: {title, ids}: adds the photos to an album (created if new)
-import AppKit
 import Foundation
 import ImageIO
 import Photos
@@ -113,15 +112,23 @@ case "export":
     let found = assets(withIds: ids)
     let opts = PHImageRequestOptions()
     opts.isSynchronous = true
-    opts.isNetworkAccessAllowed = true          // photos kept only in iCloud are downloaded (a smaller version)
+    opts.isNetworkAccessAllowed = true          // photos kept only in iCloud are downloaded
     opts.deliveryMode = .highQualityFormat
-    opts.resizeMode = .fast
+    opts.version = .current                     // with the user's edits
     var written = [String]()
+    var problems = [String]()
     for (i, id) in ids.enumerated() {
-        guard let a = found[id] else { continue }
-        PHImageManager.default().requestImage(for: a, targetSize: CGSize(width: side, height: side),
-                                              contentMode: .aspectFit, options: opts) { image, _ in
-            guard let image, let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        guard let a = found[id] else { problems.append("\(id): not found"); continue }
+        // The original bytes (JPEG, HEIC, PNG…), reduced here with ImageIO: requestImage gives nil in a helper app.
+        PHImageManager.default().requestImageDataAndOrientation(for: a, options: opts) { data, _, _, info in
+            guard let data, let src = CGImageSourceCreateWithData(data as CFData, nil),
+                  let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                      kCGImageSourceCreateThumbnailFromImageAlways: true,
+                      kCGImageSourceCreateThumbnailWithTransform: true,
+                      kCGImageSourceThumbnailMaxPixelSize: side] as CFDictionary) else {
+                problems.append("\(id): \((info?[PHImageErrorKey] as? Error)?.localizedDescription ?? "no data")")
+                return
+            }
             let url = URL(fileURLWithPath: dir).appendingPathComponent("\(i).jpg")
             guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
             else { return }
@@ -129,7 +136,7 @@ case "export":
             if CGImageDestinationFinalize(dest) { written.append(id) }
         }
     }
-    finish(["ok": true, "written": written.count])
+    finish(["ok": true, "written": written.count, "problems": Array(problems.prefix(3))])
 
 case "album":
     let req = request()
