@@ -33,6 +33,7 @@ Run your models on a Mac mini / Mac Studio with oMLX and use them from your lapt
 - **Videos and audio**: with Web on, download a video (YouTube and most sites) as MP4 or only its audio as MP3, or get its transcript with time marks to pull out the key points. With Folder on, transcribe voice memos, meetings or videos of your workspace on this Mac with Cohere Transcribe 2.0 (Apple silicon; the model, ~1.6 GB, is downloaded the first time).
 - **Decision models**: with a decision model on oMLX (such as Liquid's d1-2B), the model can ask yes/no, one-of-several or scale questions about hundreds of texts, images or PDF pages in seconds, e.g. which pages of an annual report hold the cash flow statement. They have their own section in the model picker.
 - **Features**: a sidebar button lists everything above with the switches each one needs and an example to try.
+- **Models that see the browser**: a local model with vision can look at the page in the side browser (charts, dashboards), not only read its text.
 - **Nothing lost if the power goes**: a cut answer can be continued, a cut task waits in the pending bar, and a translation resumes from the last chunk it finished.
 - **Model management**: load and unload models, see memory use, and search and download MLX models from Hugging Face onto the server.
 - **Document translation**: translate a PDF or EPUB into any language and get a PDF and/or EPUB back, with images, table of contents and quality checks (detects stray Chinese/Japanese/Korean characters and missing text, and retries).

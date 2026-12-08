@@ -217,7 +217,8 @@ function genParams(prefs = S.prefs) {
 const toolNames = list => new Set((list || []).map(x => x.function.name));
 const isFileTool = name => toolNames(S.cfg.file_tools).has(name);
 const isSkillTool = name => toolNames(S.cfg.skill_tools).has(name);
-const isBrowserTool = name => toolNames(S.cfg.browser_tools).has(name) || toolNames(S.cfg.show_tools).has(name);
+const isBrowserTool = name => toolNames(S.cfg.browser_tools).has(name) || toolNames(S.cfg.show_tools).has(name)
+  || toolNames(S.cfg.look_tools).has(name);
 const isChartTool = name => toolNames(S.cfg.chart_tools).has(name);
 const isCardTool = name => toolNames(S.cfg.card_tools).has(name);
 const isDecisionTool = name => toolNames(S.cfg.decision_tools).has(name);
@@ -290,7 +291,8 @@ const FEATURES = [
     ['videodl', 'download', ['web']], ['transcript', 'captions', ['web']],
     ['transcribe', 'audio-lines', ['files'], () => S.cfg.asr_tools?.length]]],
   ['webfiles', [
-    ['search', 'globe', ['web']], ['show', 'panel-right', ['files'], () => S.cfg.browser],
+    ['search', 'globe', ['web']], ['look', 'eye', ['web'], () => S.cfg.browser],
+    ['show', 'panel-right', ['files'], () => S.cfg.browser],
     ['files', 'folder-open', ['files']], ['images', 'image', ['files'], () => S.cfg.images],
     ['skills', 'sparkles', ['skills']]]],
   ['work', [
@@ -559,7 +561,7 @@ async function runWorker(args, run, el) {
       last = await streamOnce(c, sub, sub.tools);
       c.messages.push(last);
       if (!last.tool_calls?.length || run.abort.signal.aborted) break;
-      c.messages.push(...await Promise.all(last.tool_calls.map(tc => runTool(tc, sub))));
+      c.messages.push(...withLooks(await Promise.all(last.tool_calls.map(tc => runTool(tc, sub)))));
     }
   } catch (e) {
     return `Error: the helper failed (${e.message}).`;
@@ -594,7 +596,12 @@ function activeTools(prefs = S.prefs) {
   if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
   tools.push(...decisionTools(prefs));   // small decision models on oMLX
   if (prefs.mcp && up) tools.push(...S.mcpTools.filter(x => !(prefs.web && WEB_ROUTES[x.function.name])));
-  if (S.cfg.browser && (prefs.web || S.browser.open)) tools.push(...(S.cfg.browser_tools || []));
+  if (S.cfg.browser && (prefs.web || S.browser.open)) {
+    tools.push(...(S.cfg.browser_tools || []));
+    // seeing the page: local models with vision only (a screenshot can show the user's bank or mail)
+    const mi = info(prefs.model);
+    if (mi.model_type === 'vlm' && !mi.cloud) tools.push(...(S.cfg.look_tools || []));
+  }
   return tools;
 }
 
@@ -839,6 +846,7 @@ function chatMarkdown(c) {
     for (const m of msgs) if (m.role === 'tool') results[m.tool_call_id] = m;
     const out = [];
     for (const m of msgs) {
+      if (m._look) continue;   // screenshots for the model
       if (m.role === 'user') {
         const files = (m._att || []).map(a => a.name).join(', ');
         out.push(`### ${who}\n\n${m._text ?? (typeof m.content === 'string' ? m.content : '')}${files ? `\n\n(${t('copy.files')}: ${files})` : ''}`);
@@ -1052,6 +1060,7 @@ function renderMessages() {
   for (const m of msgs) if (m.role === 'tool') toolResults[m.tool_call_id] = m;
   let group = null;
   msgs.forEach((m, i) => {
+    if (m.role === 'user' && m._look) return;   // a screenshot for the model: the tool above shows it was taken
     if (m.role === 'user') { group = null; box.appendChild(userEl(m, i, !!run)); }
     else if (m.role === 'assistant') {
       if (!group) { group = assistantRow(m._model); box.appendChild(group.row); }
@@ -1279,7 +1288,7 @@ async function runTurn(c, prefs) {
       c.messages.push(m); produced = true; save();
       if (!m.tool_calls?.length || run.abort.signal.aborted) break;
       const results = await Promise.all(m.tool_calls.map(tc => runTool(tc, run)));
-      c.messages.push(...results); save();
+      c.messages.push(...withLooks(results)); save();
       if (run.abort.signal.aborted) break;
     }
   } catch (e) {
@@ -1450,7 +1459,7 @@ async function runTool(tc, run) {
   const name = tc.function.name;
   const key = `${name} ${JSON.stringify(args)}`;
   run.fails ||= {};
-  let content;
+  let content, image;
   try {
     if (run.fails[key] >= MAX_SAME_FAILS)
       content = `Error: this exact call already failed ${MAX_SAME_FAILS} times, so it was not run again. Change the arguments, use another tool, or tell the user what went wrong.`;
@@ -1462,7 +1471,10 @@ async function runTool(tc, run) {
     else if (isImageTool(name)) content = (await local('/images/run', { root: run.prefs.workspace, args })).result;
     else if (isFinanceTool(name)) content = (await local('/quotes/run', { name, root: run.prefs.workspace, args })).result;
     else if (isCalcTool(name)) content = (await local('/calc/run', { args })).result;
-    else if (isBrowserTool(name)) { content = (await local('/browser/tool', { name, args, root: run.prefs.workspace })).result; pollBrowser(); }
+    else if (isBrowserTool(name)) {
+      const r = await local('/browser/tool', { name, args, root: run.prefs.workspace });
+      content = r.result; image = r.image; pollBrowser();
+    }
     else if (isChartTool(name)) content = (await local('/charts/run', { root: run.prefs.workspace, args })).result;
     else if (isDecisionTool(name)) {
       content = (await local('/decisions/run', { name, root: run.prefs.workspace, args, model: run.prefs.decisionModel || null,
@@ -1495,7 +1507,15 @@ async function runTool(tc, run) {
   if (el._sub) done.appendChild(el._sub);   // keep what the helper did, folded inside its task
   el.replaceWith(done);
   icons(); scrollBottom(run);
-  return { role: 'tool', tool_call_id: tc.id, content, ...(el._subRun && { _sub: el._subRun }) };
+  return { role: 'tool', tool_call_id: tc.id, content, ...(el._subRun && { _sub: el._subRun }), ...(image && { _image: image }) };
+}
+
+// Tool results, plus the screenshots of browser_look as a message after them (a tool result carries only text).
+function withLooks(results) {
+  const shots = results.filter(r => r._image).map(r => { const url = r._image; delete r._image; return url; });
+  if (!shots.length) return results;
+  return [...results, { role: 'user', _look: true, content: [{ type: 'text', text: '(Screenshot from browser_look.)' },
+    ...shots.map(url => ({ type: 'image_url', image_url: { url } }))] }];
 }
 
 // ---------- modals ----------

@@ -124,7 +124,7 @@ def public_config():
                           "local": bool(v.get("local"))}
                       for p, v in providers.PROVIDERS.items() if not v.get("local") or p in keys},
         "apple_url": cfg.get("apple_url") or "http://127.0.0.1:1976",
-        "browser": browser.available(), "browser_tools": browser.TOOLS,
+        "browser": browser.available(), "browser_tools": browser.TOOLS, "look_tools": browser.LOOK_TOOLS,
         "has_api_key": bool(cfg.get("api_key")), "ssh_host": cfg.get("ssh_host", ""),
         "ssh_user": cfg.get("ssh_user", ""), "has_ssh_password": bool(cfg.get("ssh_password")),
         "default_model": cfg.get("default_model"), "max_rounds": cfg.get("max_tool_rounds", 50),
@@ -365,6 +365,12 @@ class Handler(BaseHTTPRequestHandler):
             req = self.json_body()
             if req.get("name") == "show_file":
                 return self.send_json({"result": show_file(req.get("root"), req.get("args") or {})})
+            if req.get("name") == "browser_look":
+                try:
+                    text, image = browser.look()
+                except Exception as e:  # shown to the model as the tool result
+                    text, image = f"Error: {e}", None
+                return self.send_json({"result": text, "image": image})
             return self.send_json({"result": browser.run(req.get("name"), req.get("args") or {})})
         if path == "/local/chat" and method == "POST":
             return self.cloud_chat()
