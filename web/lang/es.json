@@ -88,7 +88,7 @@
   "feat.images.desc": "Image Playground de Apple se abre con la descripción del modelo y la imagen que eliges se guarda en tu carpeta.",
   "feat.images.ex": "Hazme una imagen de un gato asaltando un banco.",
   "feat.images.name": "Imágenes",
-  "feat.listen.desc": "El botón del altavoz bajo cada respuesta la lee en voz alta, en este Mac, con Qwen3-TTS: una voz descrita con palabras, no la de Siri. Empieza en unos segundos y sigue frase a frase; vuelve a pulsarlo para parar. La primera vez descarga el modelo (~1,2 GB).",
+  "feat.listen.desc": "El botón del altavoz bajo cada respuesta la lee en voz alta, en este Mac, con Qwen3-TTS. La voz la eliges en Ajustes › Voz: escuchas varias candidatas (creadas a partir de una descripción) y te quedas con una, que se usa siempre. Empieza en unos segundos y sigue frase a frase; vuelve a pulsarlo para parar.",
   "feat.listen.ex": "Explícame qué es el WACC en tres frases (y luego pulsa el altavoz).",
   "feat.listen.name": "Escuchar las respuestas",
   "feat.look.desc": "Un modelo local con visión mira la página del navegador lateral tal como la ves tú: gráficos de cotizaciones, paneles, imágenes. Solo modelos locales, porque la captura puede mostrar tu banco o tu correo.",
@@ -410,5 +410,18 @@
   "tr.started": "Traducción en marcha. Puedes seguir chateando mientras tanto.",
   "tr.title": "Traducir documento",
   "tr.to": "Traducir al",
-  "tr.warning": "Fragmento {n}: {issue} (tras 3 intentos)"
+  "tr.warning": "Fragmento {n}: {issue} (tras 3 intentos)",
+  "voice.choose": "Elegir la voz…",
+  "voice.chosen": "Voz elegida",
+  "voice.description": "Cómo quieres que sea la voz (mejor en inglés)",
+  "voice.descriptionHint": "Cada voz que se crea es distinta aunque la descripción sea la misma: crea unas cuantas, escúchalas y quédate con la que te guste. Esa se usa siempre.",
+  "voice.hint": "La voz que lee las respuestas cuando pulsas el altavoz.",
+  "voice.inUse": "en uso",
+  "voice.make": "Crear 4 voces",
+  "voice.making": "Creando voces… (unos 10 s cada una; la primera vez descarga el modelo)",
+  "voice.n": "Voz {n}",
+  "voice.none": "Aún no hay voces: pulsa «Crear 4 voces».",
+  "voice.play": "Escuchar",
+  "voice.title": "Voz",
+  "voice.use": "Usar esta"
 }

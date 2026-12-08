@@ -335,7 +335,24 @@ class Handler(BaseHTTPRequestHandler):
             req = self.json_body()
             return self.send_json({"result": charts.run(req.get("root"), req.get("args") or {})})
         if path.startswith("/local/tts"):   # reading answers aloud
-            parts = path.strip("/").split("/")   # local, tts, [stop | id], [piece]
+            parts = path.strip("/").split("/")   # local, tts, [stop | voices | id], [piece | n], [choose]
+            if parts[2:3] == ["voices"]:   # the voice picker
+                if len(parts) == 3 and method == "POST":
+                    req = self.json_body()
+                    tts.make_voices(req.get("description"), min(int(req.get("n") or 4), 8))
+                if len(parts) == 5 and parts[4] == "choose" and method == "POST":
+                    try:
+                        tts.choose(parts[3])
+                    except ValueError as e:
+                        return self.send_json({"error": {"message": str(e)}}, 404)
+                if len(parts) == 4 and parts[3].isdigit() and (data := tts.candidate(parts[3])):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/wav")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return None
+                return self.send_json(tts.voices())
             if method == "POST" and len(parts) == 2:
                 req = self.json_body()
                 try:
@@ -592,6 +609,7 @@ def main():
     load_config()
     decisions.setup(DATA, lambda: omlx, notify)   # background decide jobs (resumable)
     translator.setup(DATA, lambda: omlx)          # translations that were cut can resume
+    tts.setup(DATA)                               # the chosen voice for reading answers aloud
     global PORT
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True

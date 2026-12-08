@@ -1689,9 +1689,12 @@ function openSettings() {
         ${S.models.filter(m => CHAT_TYPES.has(m.model_type)).map(m => `<option value="${esc(m.id)}" ${m.id === S.prefs.worker ? 'selected' : ''}>${esc(m.label || m.id)}</option>`).join('')}</select>
       <small>${t('settings.workerHint')}</small></label>
     ${S.cfg.browser ? `<label class="check"><input id="setAutoBrowser" type="checkbox" ${S.prefs.autoBrowser ? 'checked' : ''}> ${t('settings.autoBrowser')}</label>` : ''}
+    ${S.cfg.tts ? `<div class="blk" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--muted)">${t('voice.title')}
+      <button id="setVoice" class="btn">${icon('volume-2')} ${t('voice.choose')}</button><small>${t('voice.hint')}</small></div>` : ''}
     <div class="toolbar"><small class="muted-txt">oMLX Remote Chat ${esc(S.cfg.version || '')}</small><span class="spacer"></span><button id="setSave" class="btn btn-accent">${t('common.save')}</button></div>
   </div>`;
   $('#setServer').onclick = openSetup;
+  if ($('#setVoice')) $('#setVoice').onclick = openVoices;
   $('#setWsPick').onclick = async () => { const r = await local('/choose-folder', {}); if (r.path) $('#setWs').value = r.path; };
   $('#setWsOpen').onclick = () => local('/open-folder', { path: $('#setWs').value });
   $('#setSave').onclick = async () => {
@@ -1707,6 +1710,67 @@ function openSettings() {
     save(); closeModal(); toast(t('settings.saved'), 'ok');
   };
   icons();
+}
+
+// ---------- voice picker: listen to candidate voices and keep one ----------
+const VOICE = { data: null, timer: null, audio: null, playing: null };
+
+async function openVoices() {
+  openModal('voices', t('voice.title'), true);
+  $('#modalBody').innerHTML = `<div class="settings-grid">
+    <label class="blk">${t('voice.description')}
+      <textarea id="voiceDesc" class="field" rows="3"></textarea><small>${t('voice.descriptionHint')}</small></label>
+    <div class="toolbar" style="margin:0"><button id="voiceMake" class="btn btn-accent">${icon('sparkles')} ${t('voice.make')}</button>
+      <span id="voiceBusy" class="muted-txt"></span></div>
+    <div id="voiceList"></div></div>`;
+  $('#voiceMake').onclick = async () => {
+    await local('/tts/voices', { description: $('#voiceDesc').value, n: 4 }).catch(e => toast(e.message, 'err'));
+    loadVoices();
+  };
+  $('#voiceList').onclick = async e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.play) playVoice(+b.dataset.play);
+    if (b.dataset.use) {
+      await local(`/tts/voices/${b.dataset.use}/choose`, {}).catch(err => toast(err.message, 'err'));
+      toast(t('voice.chosen'), 'ok'); loadVoices();
+    }
+  };
+  await loadVoices(true);
+}
+
+async function loadVoices(first) {
+  if (S.modal !== 'voices') return;
+  const d = VOICE.data = await local('/tts/voices').catch(() => null);
+  if (!d) return;
+  if (first) $('#voiceDesc').value = d.description;
+  $('#voiceMake').disabled = d.making;
+  $('#voiceBusy').innerHTML = d.making ? `${icon('loader-2', 'spin')} ${t('voice.making')}` : d.error ? esc(d.error) : '';
+  $('#voiceList').innerHTML = d.candidates.length ? d.candidates.slice().reverse().map(n => `<div class="job"><div class="job-head">
+      <span class="dot ${n === d.chosen ? 'on' : ''}"></span><span class="t">${t('voice.n', { n })}</span>
+      ${n === d.chosen ? `<span class="badge">${t('voice.inUse')}</span>` : ''}</div>
+      <div class="job-actions"><button class="btn btn-small" data-play="${n}">${icon(VOICE.playing === n ? 'square' : 'play')} ${t(VOICE.playing === n ? 'msg.stopListening' : 'voice.play')}</button>
+      ${n === d.chosen ? '' : `<button class="btn btn-small" data-use="${n}">${icon('check')} ${t('voice.use')}</button>`}</div></div>`).join('')
+    : `<div class="empty-list">${t('voice.none')}</div>`;
+  icons();
+  clearTimeout(VOICE.timer);
+  if (d.making) VOICE.timer = setTimeout(loadVoices, 2000);
+}
+
+async function playVoice(n) {
+  const again = VOICE.playing === n;
+  if (VOICE.audio) { VOICE.audio.pause(); VOICE.audio = null; }
+  VOICE.playing = null;
+  if (!again) {
+    const r = await fetch(`/local/tts/voices/${n}`);
+    if (r.ok) {
+      const url = URL.createObjectURL(await r.blob());
+      VOICE.audio = new Audio(url); VOICE.playing = n;
+      VOICE.audio.onended = () => { URL.revokeObjectURL(url); VOICE.audio = null; VOICE.playing = null; loadVoices(); };
+      VOICE.audio.play();
+    }
+  }
+  loadVoices();
 }
 
 // ---------- skills ----------

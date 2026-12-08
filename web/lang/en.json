@@ -88,7 +88,7 @@
   "feat.images.desc": "Apple's Image Playground opens with the model's description and the image you pick is saved in your folder.",
   "feat.images.ex": "Make an image of a cat robbing a bank.",
   "feat.images.name": "Images",
-  "feat.listen.desc": "The speaker button under each answer reads it aloud, on this Mac, with Qwen3-TTS: a voice described in words, not Siri's. It starts in a few seconds and goes on sentence by sentence; press it again to stop. The first time it downloads the model (~1.2 GB).",
+  "feat.listen.desc": "The speaker button under each answer reads it aloud, on this Mac, with Qwen3-TTS. You choose the voice in Settings › Voice: listen to a few candidates (made from a description) and keep one, which is always used. It starts in a few seconds and goes on sentence by sentence; press it again to stop.",
   "feat.listen.ex": "Explain what WACC is in three sentences (then press the speaker).",
   "feat.listen.name": "Listen to the answers",
   "feat.look.desc": "A local model with vision looks at the side browser as you see it: price charts, dashboards, images. Local models only, since the screenshot can show your bank or mail.",
@@ -410,5 +410,18 @@
   "tr.started": "Translation started. You can keep chatting meanwhile.",
   "tr.title": "Translate document",
   "tr.to": "Translate into",
-  "tr.warning": "Chunk {n}: {issue} (after 3 attempts)"
+  "tr.warning": "Chunk {n}: {issue} (after 3 attempts)",
+  "voice.choose": "Choose the voice…",
+  "voice.chosen": "Voice chosen",
+  "voice.description": "What the voice should be like (best in English)",
+  "voice.descriptionHint": "Each voice made is different even with the same description: make a few, listen to them and keep the one you like. That one is always used.",
+  "voice.hint": "The voice that reads the answers when you press the speaker.",
+  "voice.inUse": "in use",
+  "voice.make": "Make 4 voices",
+  "voice.making": "Making voices… (about 10 s each; the first time it downloads the model)",
+  "voice.n": "Voice {n}",
+  "voice.none": "No voices yet: press “Make 4 voices”.",
+  "voice.play": "Listen",
+  "voice.title": "Voice",
+  "voice.use": "Use this one"
 }
