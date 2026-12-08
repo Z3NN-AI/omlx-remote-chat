@@ -10,9 +10,13 @@ All notable changes to this project are listed here. Versions follow [semantic v
 - Apple's own models through `fm serve` (macOS 26+): `system` (on the Mac) and `pcc` (Private Cloud Compute), free and without a key. The address can point to this Mac or another Mac on the network.
 - Switch each cloud provider on or off from the model picker; the key is kept, and nothing is sent while it is off.
 - "Coordinate" switch: the chosen model plans, delegates self-contained tasks to a helper model with `delegate_task` (several run in parallel) and checks the results. The helper has the web, browser, workspace, skills and MCP tools; its work is shown folded inside each task. Choose the helper in Settings (by default, the model loaded in oMLX).
+- Copy a whole conversation as Markdown (button at the top), with thinking, tool calls, results and what the helper did, for example to paste it into a bug report. Long results are shortened.
+- Your questions have copy, edit and "send again" buttons; editing or sending again removes everything below that question.
+- What the helper did is saved with the conversation and still shown inside its task after the answer ends.
 
 ### Changed
 - The tool switches under the message box (Web, Folder, Skills, MCP) are always visible: filled with a tick when on, grey when off, one click toggles them.
+- Text in the app window can be selected with the mouse and copied (pywebview turns that off by default).
 
 ## [1.1.0] - 2026-12-07
 

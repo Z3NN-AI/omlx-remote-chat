@@ -475,7 +475,8 @@ def main():
             return
     import webview
     dock_identity()
-    webview.create_window(APP_NAME, url, width=1280, height=860, min_size=(820, 560), background_color="#0f1115")
+    webview.create_window(APP_NAME, url, width=1280, height=860, min_size=(820, 560), background_color="#0f1115",
+                          text_select=True)   # let the user select and copy text with the mouse
     webview.start()
 
 
