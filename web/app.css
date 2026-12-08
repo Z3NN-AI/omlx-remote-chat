@@ -328,3 +328,5 @@ details.plain > summary svg { width: 15px; height: 15px; }
 .feat-desc { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
 .feat-ex { font-size: 12.5px; font-style: italic; color: var(--text); opacity: .85; }
 .feat .btn { align-self: flex-start; margin-top: auto; }
+.model-item.dec.off { opacity: .55; cursor: default; }
+.model-item.dec .tick { margin-left: auto; }

@@ -44,11 +44,13 @@ TOOLS = [{"type": "function", "function": {
         "pdf_as": {"type": "string", "enum": ["auto", "text", "image"],
                    "description": "How the model sees PDF pages. auto (default): the text, or the image when a page "
                                   "has almost no text (scans). image: to judge tables and layout."},
-        "name": {"type": "string", "description": "Name of the CSV file."}},
+        "name": {"type": "string", "description": "Name of the CSV file."},
+        "model": {"type": "string", "description": "Decision model to use, only if the user names one. Default: the "
+                                                  "user's choice, else one already loaded, else d1."}},
         "required": ["questions"]}}}]
 
 
-def run(client, root, args, allow_load=True):
+def run(client, root, args, allow_load=True, preferred=None):
     if client is None:
         return "Error: there is no oMLX server configured."
     folder = Path(root or workspace.DEFAULT_ROOT).expanduser()
@@ -57,7 +59,7 @@ def run(client, root, args, allow_load=True):
     try:
         questions = _questions(args.get("questions"))
         items = _items(folder, args)
-        model = _model(client, allow_load)
+        model = _model(client, allow_load, str(args.get("model") or "").strip() or preferred)
     except (ValueError, OSError) as e:
         return f"Error: {e}"
     if not items:
@@ -140,12 +142,21 @@ def _items(folder, args):
     return items
 
 
-def _model(client, allow_load):
-    """The decision model: one already loaded, else the general d1 one (oMLX loads it, making room if needed)."""
+def _model(client, allow_load, wanted=None):
+    """The decision model: the one asked for, else one already loaded, else the general d1 one (oMLX loads it,
+    making room if needed)."""
     models = client.get("/v1/models/status", timeout=15).json().get("models", [])
     dec = [m for m in models if m.get("engine_type") == "decision"]
     if not dec:
         raise ValueError("the oMLX server has no decision model")
+    if wanted:
+        m = next((m for m in dec if m["id"].lower() == wanted.lower()), None)
+        if not m:
+            raise ValueError(f"'{wanted}' is not a decision model that oMLX can run. These are: "
+                             + ", ".join(x["id"] for x in dec))
+        if not m.get("loaded") and not allow_load:
+            raise ValueError(f"{m['id']} is not loaded, and scheduled tasks never load models; load it in Models")
+        return m["id"]
     loaded = [m for m in dec if m.get("loaded")]
     if loaded:
         return loaded[0]["id"]

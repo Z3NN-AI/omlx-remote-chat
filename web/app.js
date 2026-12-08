@@ -221,7 +221,22 @@ const isBrowserTool = name => toolNames(S.cfg.browser_tools).has(name) || toolNa
 const isChartTool = name => toolNames(S.cfg.chart_tools).has(name);
 const isCardTool = name => toolNames(S.cfg.card_tools).has(name);
 const isDecisionTool = name => toolNames(S.cfg.decision_tools).has(name);
-const hasDecisionModel = () => S.models.some(m => m.model_type === 'decision' || m.engine_type === 'decision');
+// Decision models answer typed questions with probabilities instead of writing. oMLX marks the ones it runs with its own
+// engine; others (d1-omni, d1-3B, converted D3…) are told by their architecture or marked by the user in Models.
+const isDecisionModel = m => !m.cloud && (m.engine_type === 'decision' || m.model_type === 'decision'
+  || /^(d1_|decision)/.test(m.config_model_type || '') || (S.prefs.decisionMarked || []).includes(m.id));
+const decisionReady = m => m.engine_type === 'decision';   // oMLX answers /v1/decisions with it
+const isChatModel = m => CHAT_TYPES.has(m.model_type) && !isDecisionModel(m);
+const hasDecisionModel = () => S.models.some(m => isDecisionModel(m) && decisionReady(m));
+// The decide tool, with the decision models of the server and the user's choice in its description.
+function decisionTools(prefs) {
+  const ready = S.models.filter(m => isDecisionModel(m) && decisionReady(m));
+  if (!ready.length || !omlxUp()) return [];
+  const list = ready.map(m => `${m.id}${m.loaded ? ' (loaded)' : ''}`).join(', ');
+  const pick = prefs.decisionModel ? ` The user chose ${prefs.decisionModel}: use it unless they name another.` : '';
+  return (S.cfg.decision_tools || []).map(x => ({ ...x, function: { ...x.function,
+    description: `${x.function.description} Decision models on the server: ${list}.${pick}` } }));
+}
 const isVideoTool = name => toolNames(S.cfg.video_tools).has(name) || toolNames(S.cfg.asr_tools).has(name);
 const isImageTool = name => toolNames(S.cfg.image_tools).has(name);
 const isFinanceTool = name => toolNames(S.cfg.quote_tools).has(name) || toolNames(S.cfg.history_tools).has(name);
@@ -378,7 +393,7 @@ function renderTasks() {
   const body = $('#modalBody');
   if (taskEdit) {
     const k = taskEdit;
-    const chat = S.models.filter(m => CHAT_TYPES.has(m.model_type));
+    const chat = S.models.filter(isChatModel);
     const opts = sel => chat.map(m => `<option value="${esc(m.id)}" ${m.id === sel ? 'selected' : ''}>${esc(m.label || m.id)}</option>`).join('');
     body.innerHTML = `<div class="settings-grid">
       <label class="blk">${t('tasks.name')}<input id="tkName" class="field" value="${esc(k.name)}" placeholder="${t('tasks.namePh')}"></label>
@@ -466,7 +481,7 @@ const TINY_NOTE = 'Do the task with your tools and answer in one or two short se
 // The helper model: the one chosen in Settings, else a model loaded in oMLX, else the coordinator itself.
 function workerModel(prefs) {
   if (prefs.worker && info(prefs.worker).id) return prefs.worker;
-  return S.models.find(m => !m.cloud && m.loaded && CHAT_TYPES.has(m.model_type))?.id || prefs.model;
+  return S.models.find(m => !m.cloud && m.loaded && isChatModel(m))?.id || prefs.model;
 }
 
 const coordNote = prefs => isTiny(workerModel(prefs)) ? `## You are the coordinator
@@ -522,7 +537,7 @@ function activeTools(prefs = S.prefs) {
     const tools = [DELEGATE_TOOL, ...(S.cfg.calc_tools || [])];
     if (prefs.files) tools.push(...(S.cfg.file_tools || []));
     if (prefs.files && S.cfg.browser) tools.push(...(S.cfg.show_tools || []));   // e.g. to open the final report
-    if (omlxUp() && hasDecisionModel()) tools.push(...(S.cfg.decision_tools || []));   // quick and small: no need to delegate
+    tools.push(...decisionTools(prefs));   // quick and small: no need to delegate
     if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
     return tools;
   }
@@ -536,7 +551,7 @@ function activeTools(prefs = S.prefs) {
   if (prefs.files) tools.push(...(S.cfg.chart_tools || []), ...(S.cfg.asr_tools || []));   // charts, transcribing files
   if (prefs.files && S.cfg.browser) tools.push(...(S.cfg.show_tools || []));   // workspace files in the side browser
   if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
-  if (up && hasDecisionModel()) tools.push(...(S.cfg.decision_tools || []));   // small decision models on oMLX
+  tools.push(...decisionTools(prefs));   // small decision models on oMLX
   if (prefs.mcp && up) tools.push(...S.mcpTools.filter(x => !(prefs.web && WEB_ROUTES[x.function.name])));
   if (S.cfg.browser && (prefs.web || S.browser.open)) tools.push(...(S.cfg.browser_tools || []));
   return tools;
@@ -636,7 +651,7 @@ function renderTopbar() {
   $('#workerPop').classList.toggle('hidden', !coordOn);
   if (coordOn) {
     $('#workerBtn').innerHTML = `${icon('bot')}<span class="lbl">${esc(t('chip.worker', { model: modelName(workerModel(S.prefs)) || '?' }))}</span>${icon('chevron-down')}`;
-    const opts = S.models.filter(m => CHAT_TYPES.has(m.model_type) && (m.cloud || m.loaded || m.id === S.prefs.worker));
+    const opts = S.models.filter(m => isChatModel(m) && (m.cloud || m.loaded || m.id === S.prefs.worker));
     $('#workerMenu').innerHTML = `<div class="menu-item" data-worker="">${t('settings.workerAuto')}${!S.prefs.worker ? icon('check', 'tick') : ''}</div>`
       + opts.map(m => `<div class="menu-item" data-worker="${esc(m.id)}">${esc(m.label || m.id)}${m.id === S.prefs.worker ? icon('check', 'tick') : ''}</div>`).join('');
   }
@@ -665,7 +680,7 @@ function renderCtx() {
 
 function renderModelMenu() {
   const q = $('#modelSearch').value.toLowerCase();
-  const list = S.models.filter(m => CHAT_TYPES.has(m.model_type) && `${m.id} ${m.label || ''}`.toLowerCase().includes(q))
+  const list = S.models.filter(m => isChatModel(m) && `${m.id} ${m.label || ''}`.toLowerCase().includes(q))
     .sort((a, b) => (b.loaded - a.loaded) || (a.label || a.id).localeCompare(b.label || b.id));
   const groups = [['', t('model.groupOmlx')], ...Object.entries(S.cfg.providers || {}).map(([p, v]) => [p, v.name])];
   $('#modelList').innerHTML = groups.map(([p, title]) => {
@@ -677,8 +692,23 @@ function renderModelMenu() {
         + (!prov.enabled ? `<div class="menu-off">${t('model.providerOff')}</div>`
           : items.length ? items.map(modelItem).join('') : q ? '' : `<div class="menu-off">${t(p === 'apple' ? 'model.appleDown' : 'common.noResults')}</div>`);
     return items.length ? `<div class="menu-head">${esc(title)}</div>` + items.map(modelItem).join('') : '';
-  }).join('') || `<div class="empty-list">${t('common.noResults')}</div>`;
+  }).join('') + decisionMenu(q) || `<div class="empty-list">${t('common.noResults')}</div>`;
   icons();
+}
+
+// Which decision model the decide tool uses: chosen here, it does not change the chat model.
+function decisionMenu(q) {
+  const list = S.models.filter(m => isDecisionModel(m) && m.id.toLowerCase().includes(q))
+    .sort((a, b) => decisionReady(b) - decisionReady(a) || (b.loaded - a.loaded) || a.id.localeCompare(b.id));
+  if (!list.length) return '';
+  const cur = S.prefs.decisionModel;
+  return `<div class="menu-head">${t('model.groupDecision')}</div>`
+    + (q ? '' : `<div class="model-item dec" data-dec=""><span class="dot on"></span><span class="name">${t('model.decisionAuto')}</span>${!cur ? icon('check', 'tick') : ''}</div>`)
+    + list.map(m => decisionReady(m)
+      ? `<div class="model-item dec ${m.id === cur ? 'sel' : ''}" data-dec="${esc(m.id)}"><span class="dot ${m.loaded ? 'on' : ''}"></span>
+        <span class="name">${esc(m.id)}</span><span class="size">${esc(m.estimated_size_formatted || '')}</span>${m.id === cur ? icon('check', 'tick') : ''}</div>`
+      : `<div class="model-item dec off" title="${esc(t('model.decisionUnsupportedTitle'))}"><span class="dot"></span>
+        <span class="name">${esc(m.id)}</span><span class="badge">${t('model.decisionUnsupported')}</span></div>`).join('');
 }
 
 function modelItem(m) {
@@ -1367,7 +1397,7 @@ async function runTool(tc, run) {
     else if (isBrowserTool(name)) { content = (await local('/browser/tool', { name, args, root: run.prefs.workspace })).result; pollBrowser(); }
     else if (isChartTool(name)) content = (await local('/charts/run', { root: run.prefs.workspace, args })).result;
     else if (isDecisionTool(name)) content = (await local('/decisions/run', { root: run.prefs.workspace, args,
-      noLoad: !!run.prefs.fromTask })).result;   // a scheduled task never loads a model on the server
+      model: run.prefs.decisionModel || null, noLoad: !!run.prefs.fromTask })).result;   // a scheduled task never loads a model on the server
     else if (isVideoTool(name)) content = (await local('/videos/run', { name, root: run.prefs.workspace, args })).result;
     else if (isCardTool(name)) content = (await local('/cards/run', { root: run.prefs.workspace, args, lang: document.documentElement.lang })).result;
     else {
@@ -1602,7 +1632,7 @@ function renderModelsModal() {
   clearInterval(tasksTimer);
   if (modelsTab === 'local') {
     const q = ($('#mFilter')?.value || '').toLowerCase();
-    const list = S.models.filter(m => !m.cloud && (showAllTypes || CHAT_TYPES.has(m.model_type)) && m.id.toLowerCase().includes(q))
+    const list = S.models.filter(m => !m.cloud && (showAllTypes || CHAT_TYPES.has(m.model_type) || isDecisionModel(m)) && m.id.toLowerCase().includes(q))
       .sort((a, b) => (b.loaded - a.loaded) || a.id.localeCompare(b.id));
     body.innerHTML = tabs + `<div class="toolbar"><input id="mFilter" class="field" placeholder="${t('models.filter')}" value="${esc(q)}">
       <label class="check"><input id="mAll" type="checkbox" ${showAllTypes ? 'checked' : ''}> ${t('models.showAll')}</label></div>
@@ -1614,7 +1644,10 @@ function renderModelsModal() {
         <td class="muted">${esc(m.estimated_size_formatted || '')}</td>
         <td class="muted">${(m.reasoning_levels || []).map(levelLabel).join(', ')}</td>
         <td class="actions">
-          ${CHAT_TYPES.has(m.model_type) ? `<button class="btn btn-small" data-use="${esc(m.id)}" ${m.id === S.prefs.model ? 'disabled' : ''}>${m.id === S.prefs.model ? t('models.inUse') : t('models.use')}</button>` : ''}
+          ${isDecisionModel(m) ? `<span class="badge">${t('model.decisionBadge')}</span>` : ''}
+          ${CHAT_TYPES.has(m.model_type) && !isDecisionModel(m) || (S.prefs.decisionMarked || []).includes(m.id)
+            ? `<button class="btn btn-small" data-mark="${esc(m.id)}" title="${esc(t('models.markTitle'))}">${icon('list-checks')} ${t((S.prefs.decisionMarked || []).includes(m.id) ? 'models.unmark' : 'models.mark')}</button>` : ''}
+          ${isChatModel(m) ? `<button class="btn btn-small" data-use="${esc(m.id)}" ${m.id === S.prefs.model ? 'disabled' : ''}>${m.id === S.prefs.model ? t('models.inUse') : t('models.use')}</button>` : ''}
           ${m.loaded ? `<button class="btn btn-small btn-danger" data-unload="${esc(m.id)}">${t('model.unload')}</button>`
             : `<button class="btn btn-small" data-load="${esc(m.id)}" ${m.is_loading ? 'disabled' : ''}>${m.is_loading ? t('model.loading') : t('model.load')}</button>`}
         </td></tr>`).join('')}
@@ -1888,7 +1921,9 @@ function bind() {
   };
   $('#modelList').onclick = e => {
     const it = e.target.closest('.model-item');
-    if (it) { selectModel(it.dataset.id); toggleMenu('#modelMenu', false); }
+    if (!it || it.classList.contains('off')) return;
+    if (it.classList.contains('dec')) { S.prefs.decisionModel = it.dataset.dec || null; save(); renderModelMenu(); return; }
+    selectModel(it.dataset.id); toggleMenu('#modelMenu', false);
   };
   $('#thinkMenu').onclick = e => {
     const it = e.target.closest('[data-level]');
@@ -1949,6 +1984,13 @@ function bind() {
     const d = b.dataset;
     if (d.tab) { modelsTab = d.tab; renderModelsModal(); }
     else if (d.use) { selectModel(d.use); renderModelsModal(); toast(t('toast.using', { model: d.use }), 'ok'); }
+    else if (d.mark) {
+      const marked = new Set(S.prefs.decisionMarked || []);
+      if (marked.has(d.mark)) marked.delete(d.mark); else marked.add(d.mark);
+      S.prefs.decisionMarked = [...marked];
+      if (S.prefs.model === d.mark && marked.has(d.mark)) S.prefs.model = null;
+      save(); renderModelsModal(); renderTopbar();
+    }
     else if (d.load) loadModel(d.load, b);
     else if (d.unload) unloadModel(d.unload, b);
     else if (d.dl) {

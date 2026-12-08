@@ -313,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/local/decisions/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": decisions.run(omlx, req.get("root"), req.get("args") or {},
-                                                           allow_load=not req.get("noLoad"))})
+                                                           allow_load=not req.get("noLoad"), preferred=req.get("model"))})
         if path == "/local/videos/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": videos.run(req.get("name"), req.get("root"), req.get("args") or {})})
