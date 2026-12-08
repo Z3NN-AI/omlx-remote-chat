@@ -4,6 +4,8 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-08
+
 ### Changed
 - A tool call that already failed 3 times with exactly the same arguments is not run again: the model is told to change something or explain the problem. A model had repeated a failing call 24 times.
 - Apple's small models as helpers answer that they cannot do a task outside market quotes and sums, instead of inventing a result, and the coordinator is told not to give them files, PDFs or web pages.
@@ -65,6 +67,8 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 First public release.
 
-[Unreleased]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Z3NN-AI/omlx-remote-chat/releases/tag/v1.0.0

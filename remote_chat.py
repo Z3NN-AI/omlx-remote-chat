@@ -47,7 +47,7 @@ import videos
 import workspace
 
 APP_NAME = "oMLX Remote Chat"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
 DATA = Path.home() / "Library" / "Application Support" / APP_NAME
