@@ -26,17 +26,18 @@ TOOLS = [{"type": "function", "function": {
                    "a company, the tone of each paragraph. Items are texts, or workspace files: images, PDFs (one item "
                    "per page) and .md/.txt (one item per paragraph). The whole table is saved as CSV in decisions/.",
     "parameters": {"type": "object", "properties": {
-        "questions": {"type": "array", "description": "1–8 questions, each about one thing. Write them in English.",
+        "questions": {"type": "array", "description": "1–8 questions, each about one thing. Without options it is "
+                                                     "a yes/no question.",
                       "items": {"type": "object", "properties": {
                           "name": {"type": "string", "description": "Short column name, e.g. 'sector'."},
                           "type": {"type": "string", "enum": ["predicate", "choice", "score"],
-                                   "description": "predicate: probability that a statement is true. choice: one of "
+                                   "description": "predicate (default): probability that a statement is true. choice: one of "
                                                   "the options (give every possible option, with 'other' if needed). "
                                                   "score: a level on a scale."},
                           "instructions": {"type": "string", "description": "The question or statement."},
                           "options": {"type": "array", "items": {"type": "string"},
                                       "description": "choice: the options. score: the levels, lowest first."}},
-                          "required": ["name", "type", "instructions"]}},
+                          "required": ["name", "instructions"]}},
         "texts": {"type": "array", "items": {"type": "string"}, "description": "Items given as text."},
         "files": {"type": "array", "items": {"type": "string"}, "description": "Workspace files: images, PDF, .md, .txt."},
         "pages": {"type": "string", "description": "PDF pages, e.g. '1-40'. Default: all (up to 400 items)."},
@@ -79,14 +80,15 @@ def _questions(qs):
         raise ValueError("give at least one question")
     out = []
     for q in qs[:8]:
-        kind, opts = q.get("type"), [str(o) for o in q.get("options") or []]
+        opts = [str(o) for o in q.get("options") or q.get("choices") or q.get("levels") or []]
+        kind = q.get("type") or ("choice" if opts else "predicate")   # some models leave the type out
         item = {"type": kind, "name": str(q.get("name") or "").strip(), "instructions": str(q.get("instructions") or "").strip()}
         if kind == "choice":
             item["choices"] = opts
         elif kind == "score":
             item["levels"] = opts
         elif kind != "predicate":
-            raise ValueError(f"unknown question type '{kind}'")
+            raise ValueError(f"question type '{kind}' does not exist: use predicate, choice or score")
         if kind != "predicate" and len(opts) < 2:
             raise ValueError(f"question '{item['name']}' needs at least two options")
         out.append(item)
