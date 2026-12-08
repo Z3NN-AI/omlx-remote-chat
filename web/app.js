@@ -458,7 +458,8 @@ const DELEGATE_TOOL = { type: 'function', function: {
     task: { type: 'string', description: 'The task, with its context and the expected result.' } }, required: ['task'] } } };
 const WORKER_ROUNDS = 30;
 const TINY_ROUNDS = 3;
-const TINY_NOTE = 'Do the task with your tools and answer in one or two short sentences with the figures it gave you. Never invent figures.';
+const TINY_NOTE = 'Do the task with your tools and answer in one or two short sentences with the figures it gave you. Never invent figures. '
+  + 'You only have stock_quote and calculate: if the task needs anything else (files, PDFs, web pages), answer only "I cannot do this task: I only have market quotes and a calculator."';
 
 // The helper model: the one chosen in Settings, else a model loaded in oMLX, else the coordinator itself.
 function workerModel(prefs) {
@@ -469,7 +470,7 @@ function workerModel(prefs) {
 const coordNote = prefs => isTiny(workerModel(prefs)) ? `## You are the coordinator
 A small helper model (${modelName(workerModel(prefs))}) looks up market data for you with delegate_task. It has a tiny memory and only two tools: stock_quote (latest price, change and date of one index or share) and calculate (exact arithmetic).
 - Give it one index or share per task, in one short sentence, e.g. "Latest close of the Nikkei 225, with its change and date." Delegate all of them in the same turn so they run in parallel.
-- It cannot search the web, read pages or write files: you do the rest (comparisons, summaries, files).
+- It cannot search the web, read pages, PDFs or files, or write files: never delegate those to it. Do them with your own tools, or tell the user that this needs another helper or Coordinate switched off.
 - Check each report: if it has no figures or looks wrong, ask again or say the data is missing. Never invent figures.` : `## You are the coordinator
 A helper model (${modelName(workerModel(prefs))}) does the hands-on work: web searches, reading pages, writing files. You plan, delegate with delegate_task and check the results.
 - Split the work into focused tasks. Give each one all the context it needs (the helper does not see this conversation), where to save its results and what to report back. Delegate independent tasks in the same turn so they run in parallel.
@@ -516,6 +517,7 @@ function activeTools(prefs = S.prefs) {
   if (prefs.coord) {   // the coordinator delegates; it only reads files and skills to check the work
     const tools = [DELEGATE_TOOL, ...(S.cfg.calc_tools || [])];
     if (prefs.files) tools.push(...(S.cfg.file_tools || []));
+    if (omlxUp() && hasDecisionModel()) tools.push(...(S.cfg.decision_tools || []));   // quick and small: no need to delegate
     if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
     return tools;
   }
