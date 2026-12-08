@@ -31,6 +31,7 @@ fi
 if command -v swiftc >/dev/null 2>&1; then
   echo "→ Building the image helper…"
   helper/build.sh >/dev/null 2>&1 && echo "  ✓ Image Playground helper ready" || echo "  (could not build the image helper; images will not be available)"
+  helper/build_photos.sh >/dev/null 2>&1 && echo "  ✓ Photos helper ready" || echo "  (could not build the Photos helper; decide will not read the Photos app)"
 else
   echo "  (no Swift compiler: install the Xcode command line tools with xcode-select --install to create images)"
 fi

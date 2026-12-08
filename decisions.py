@@ -19,6 +19,7 @@ import time
 import uuid
 from pathlib import Path
 
+import photos
 import workspace
 
 SYNC_MAX = 60            # more items than this (or any video) run as a background job
@@ -58,6 +59,10 @@ TOOLS = [{"type": "function", "function": {
         "files": {"type": "array", "items": {"type": "string"},
                   "description": "Workspace files: images, PDF, .md, .txt, videos."},
         "folder": {"type": "string", "description": "A workspace folder: all its photos and videos, subfolders too."},
+        "photos": {"type": "string", "description": "The user's Photos app (iCloud photos too): 'all' for the whole "
+                                                  "library, or the name of an album. Use limit to try a few first."},
+        "since": {"type": "string", "description": "Photos app: only photos taken from this date on (YYYY-MM-DD)."},
+        "until": {"type": "string", "description": "Photos app: only photos taken up to this date (YYYY-MM-DD)."},
         "every_seconds": {"type": "number", "description": "Videos: one frame every this many seconds. Default 5."},
         "detail": {"type": "string", "enum": ["low", "medium", "high"],
                    "description": "Photos and video frames. low: 3 times faster, enough for what is in the picture. "
@@ -82,7 +87,20 @@ TOOLS = [{"type": "function", "function": {
             "action": {"type": "string", "enum": ["list", "stop", "resume"], "description": "Default list."},
             "id": {"type": "string", "description": "Job id, for stop and resume (or to see only that job)."}}}}},
 ]
-NAMES = {t["function"]["name"] for t in TOOLS}
+PHOTO_TOOLS = [{"type": "function", "function": {
+    "name": "photos_album",
+    "description": "Put in an album of the user's Photos app the photos of a decide table that meet a condition "
+                   "(e.g. the photos with a dog). The album is created if it does not exist. Only when the user asks "
+                   "for an album: it changes their Photos library (it only adds; it never deletes or edits photos).",
+    "parameters": {"type": "object", "properties": {
+        "table": {"type": "string", "description": "Name of the decide table (CSV in decisions/), made from the Photos app."},
+        "question": {"type": "string", "description": "Name of the question (column) to filter by."},
+        "value": {"type": "string", "description": "For a choice question: the option, e.g. 'horse riding'."},
+        "min": {"type": "number", "description": "Lowest probability (yes/no or choice) or score. Default 0.5 for "
+                                                 "yes/no questions."},
+        "album": {"type": "string", "description": "Album title, e.g. 'Dogs'."}},
+        "required": ["table", "question", "album"]}}}]
+NAMES = {t["function"]["name"] for t in TOOLS + PHOTO_TOOLS}
 
 JOBS_DIR = None
 _client_fn = _notify = None
@@ -94,6 +112,8 @@ _worker = None
 def run(client, root, args, allow_load=True, preferred=None, lang="en", name="decide"):
     if name == "decide_jobs":
         return jobs_tool(args)
+    if name == "photos_album":
+        return album_tool(_root(root), args)
     if client is None:
         return "Error: there is no oMLX server configured."
     folder = _root(root)
@@ -113,6 +133,7 @@ def run(client, root, args, allow_load=True, preferred=None, lang="en", name="de
             args = {**args, "_only": [x["label"] for x in specs]}
         return start_job(folder, args, questions, model, out, len(specs), allow_load, lang)
     t0, loader = time.time(), Loader()
+    loader.plan = specs
     try:
         with _Table(out, questions, fresh=True) as table:
             for spec in specs:
@@ -159,6 +180,17 @@ def _specs(folder, args):
                         and not any(x.startswith(".") for x in p.relative_to(base).parts))
     every = max(float(args.get("every_seconds") or 5), 0.5)
     side = SIDES.get(args.get("detail"), SIDES["medium"])
+    if args.get("photos"):
+        if not photos.available():
+            raise ValueError("the Photos helper is not installed (run install.sh with the Xcode command line tools)")
+        name = str(args["photos"]).strip()
+        try:
+            found = photos.list_assets(None if name.lower() in ("all", "todas", "todo") else name,
+                                       args.get("since"), args.get("until"))
+        except RuntimeError as e:
+            raise ValueError(str(e))
+        specs += [{"label": f"Photos/{a['file']} · {a['date']} · {a['id'][:8]}", "kind": "photo", "id": a["id"],
+                   "side": side} for a in found]
     for f in files:
         ext, name = f.suffix.lower(), str(f.relative_to(folder))
         if ext in IMAGE_EXT:
@@ -197,11 +229,20 @@ def _specs(folder, args):
 class Loader:
     """Turns an item into what the model sees: text, or a JPEG as a data URL."""
 
+    PHOTO_BATCH = 30   # photos are exported from the Photos app this many at a time
+
     def __init__(self):
         self.pdfs, self.frames = {}, {}
+        self.plan, self.photo_files, self.photo_dir = [], {}, None
 
     def load(self, spec):
         kind = spec["kind"]
+        if kind == "photo":
+            if spec["id"] not in self.photo_files:
+                self._export_from(spec)
+            f = self.photo_files.get(spec["id"])
+            snippet = f"photos:{spec['id']}"   # kept in the table, to make an album from it later
+            return ({"image": _data_url(f.read_bytes())}, snippet) if f and f.exists() else (None, snippet)
         if kind == "text":
             return spec["text"][:6000], spec["text"]
         if kind == "image":
@@ -219,6 +260,19 @@ class Loader:
         frame = Path(folder) / f"{spec['frame'] + 1:06d}.jpg"
         return ({"image": _data_url(frame.read_bytes())}, "") if frame.exists() else (None, "")
 
+    def _export_from(self, spec):
+        """Export this photo and the next ones of the plan in one call to the helper (it starts in about a second)."""
+        if self.photo_dir is None:
+            self.photo_dir = tempfile.mkdtemp(prefix="omlx-photos-")
+        ids = [spec["id"]]
+        start = next((i for i, s in enumerate(self.plan) if s is spec), len(self.plan))
+        ids += [s["id"] for s in self.plan[start + 1:] if s["kind"] == "photo" and s["id"] not in self.photo_files]
+        ids = ids[:self.PHOTO_BATCH]
+        batch = Path(tempfile.mkdtemp(dir=self.photo_dir))
+        photos.export(ids, spec["side"], batch)
+        for i, pid in enumerate(ids):
+            self.photo_files[pid] = batch / f"{i}.jpg"
+
     def _extract(self, spec):
         """All the frames of a video at once (much faster than seeking one by one), in a temporary folder."""
         out = tempfile.mkdtemp(prefix="omlx-frames-")
@@ -231,8 +285,9 @@ class Loader:
     def close(self):
         for d in self.pdfs.values():
             d.close()
-        for d in self.frames.values():
-            shutil.rmtree(d, ignore_errors=True)
+        for d in [*self.frames.values(), self.photo_dir]:
+            if d:
+                shutil.rmtree(d, ignore_errors=True)
 
 
 def _jpeg(f, side):
@@ -339,6 +394,36 @@ def _read_rows(path, questions):
     return out
 
 
+def album_tool(folder, args):
+    try:
+        path = _csv_path(folder, args.get("table"))
+        if not path.exists():
+            return f"Error: there is no table {path.relative_to(folder)}."
+        with path.open(newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        q, value = str(args.get("question") or "").strip(), str(args.get("value") or "").strip()
+        head = rows[0].keys() if rows else []
+        num = lambda x: float(x) if x not in ("", None) else -1.0
+        if q in head:   # a choice question
+            low = float(args.get("min") or 0)
+            ok = lambda r: r[q].strip().lower() == value.lower() and num(r.get(f"{q} (probability)")) >= low
+        elif f"{q} (probability)" in head:   # yes/no
+            low = float(args.get("min") if args.get("min") is not None else 0.5)
+            ok = lambda r: num(r[f"{q} (probability)"]) >= low
+        elif f"{q} (score)" in head:
+            low = float(args.get("min") or 0)
+            ok = lambda r: num(r[f"{q} (score)"]) >= low
+        else:
+            return f"Error: the table has no question '{q}'."
+        ids = [r["text"][len("photos:"):] for r in rows if r.get("text", "").startswith("photos:") and ok(r)]
+        if not ids:
+            return "No photos of the Photos app meet that condition in this table (it must be made from the Photos app)."
+        d = photos.add_to_album(str(args.get("album") or "").strip(), ids)
+        return f"OK: {d['added']} photos added to the album \"{args['album']}\"{' (new album)' if d.get('created') else ''}."
+    except (ValueError, RuntimeError, OSError) as e:
+        return f"Error: {e}"
+
+
 # ---------- background jobs ----------
 def setup(data_dir, client_fn, notify_fn):
     """Called once by the app: where jobs are kept, how to reach oMLX and how to notify."""
@@ -407,6 +492,7 @@ def _run_job(job):
         if out.exists() and _first_line(out) != _header(questions):
             raise ValueError(f"{out.name} already has a table with other questions: give the job another name")
         todo = [s for s in specs if s["label"] not in done]
+        loader.plan = todo
         job.update(total=len(specs), done=len(specs) - len(todo), skipped=len(specs) - len(todo))
         client = _client_fn()
         if client is None:

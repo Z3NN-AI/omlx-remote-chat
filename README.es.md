@@ -100,6 +100,7 @@ Se agradecen pull requests con idiomas nuevos.
 - El navegador lateral guarda las sesiones que inicies en él. El modelo puede leer la página que tengas abierta y abrir otras, así que no inicies sesión ahí en sitios delicados (banco, correo).
 - `stock_quote`, `stock_history`, `company_financials` y `earnings_card` envían el nombre del índice o la empresa a Yahoo Finanzas; `earnings_card` también pide al servicio de iconos de Google el icono de la web de la empresa.
 - `video_download` y `video_transcript` piden el vídeo a su web con yt-dlp; descarga solo lo que puedas descargar. Transcribir audio se hace en este Mac; la primera vez se descarga el modelo de Hugging Face.
+- Con el ayudante de Fotos, `decide` solo lee tu fototeca cuando le pides clasificar fotos (macOS pide permiso una vez). Las fotos van, reducidas, a tu propio servidor oMLX. `photos_album` añade fotos a un álbum solo cuando lo pides; nunca borra nada.
 - Los archivos de la carpeta que se abren en el navegador lateral los sirve el servidor local con una clave aleatoria para esa carpeta (nunca con el token de la app); las páginas que escribe el modelo pueden ejecutar scripts ahí como cualquier página web.
 - El texto de páginas web y archivos se pasa al modelo como datos; aun así, revisa lo que hacen los agentes con tus archivos.
 

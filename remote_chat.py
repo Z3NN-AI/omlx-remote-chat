@@ -35,6 +35,7 @@ import asr
 import browser
 import calc
 import decisions
+import photos
 import cards
 import charts
 import images
@@ -132,7 +133,7 @@ def public_config():
         "images": images.available(), "image_tools": images.TOOLS, "quote_tools": quotes.TOOLS,
         "history_tools": quotes.HISTORY_TOOLS, "calc_tools": calc.TOOLS,
         "chart_tools": charts.TOOLS, "show_tools": browser.SHOW_TOOLS, "card_tools": cards.TOOLS,
-        "video_tools": videos.TOOLS, "decision_tools": decisions.TOOLS if omlx else [], "asr_tools": asr.TOOLS if asr.available() else [],
+        "video_tools": videos.TOOLS, "decision_tools": (decisions.TOOLS + (decisions.PHOTO_TOOLS if photos.available() else [])) if omlx else [], "asr_tools": asr.TOOLS if asr.available() else [],
     }
 
 
