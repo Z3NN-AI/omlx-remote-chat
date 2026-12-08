@@ -218,6 +218,9 @@ const isFileTool = name => toolNames(S.cfg.file_tools).has(name);
 const isSkillTool = name => toolNames(S.cfg.skill_tools).has(name);
 const isBrowserTool = name => toolNames(S.cfg.browser_tools).has(name);
 const isImageTool = name => toolNames(S.cfg.image_tools).has(name);
+const isQuoteTool = name => toolNames(S.cfg.quote_tools).has(name);
+// Apple's models have a tiny context: as helpers they get one tool and a two-line prompt.
+const isTiny = id => info(id).provider === 'apple';
 
 // ---------- coordinator ----------
 // With "Coordinate" on, the chosen model plans and checks, and a helper model does the hands-on work.
@@ -230,6 +233,8 @@ const DELEGATE_TOOL = { type: 'function', function: {
   parameters: { type: 'object', properties: {
     task: { type: 'string', description: 'The task, with its context and the expected result.' } }, required: ['task'] } } };
 const WORKER_ROUNDS = 30;
+const TINY_ROUNDS = 3;
+const TINY_NOTE = 'Do the task with your tool and answer in one or two short sentences with the figures it gave you. Never invent figures.';
 
 // The helper model: the one chosen in Settings, else a model loaded in oMLX, else the coordinator itself.
 function workerModel(prefs) {
@@ -237,7 +242,11 @@ function workerModel(prefs) {
   return S.models.find(m => !m.cloud && m.loaded && CHAT_TYPES.has(m.model_type))?.id || prefs.model;
 }
 
-const coordNote = prefs => `## You are the coordinator
+const coordNote = prefs => isTiny(workerModel(prefs)) ? `## You are the coordinator
+A small helper model (${modelName(workerModel(prefs))}) looks up market data for you with delegate_task. It has a tiny memory and only one tool: stock_quote (latest price, change and date of one index or share).
+- Give it one index or share per task, in one short sentence, e.g. "Latest close of the Nikkei 225, with its change and date." Delegate all of them in the same turn so they run in parallel.
+- It cannot search the web, read pages or write files: you do the rest (comparisons, summaries, files).
+- Check each report: if it has no figures or looks wrong, ask again or say the data is missing. Never invent figures.` : `## You are the coordinator
 A helper model (${modelName(workerModel(prefs))}) does the hands-on work: web searches, reading pages, writing files. You plan, delegate with delegate_task and check the results.
 - Split the work into focused tasks. Give each one all the context it needs (the helper does not see this conversation), where to save its results and what to report back. Delegate independent tasks in the same turn so they run in parallel.
 - For research, ask for searches in several languages (for example English and Chinese as well as the user's language) and for everything saved to be written in the user's language, with its sources.
@@ -253,14 +262,16 @@ async function runWorker(args, run, el) {
   if (!info(worker).cloud && !S.online) return 'Error: the oMLX server is offline, so the helper model cannot work.';
   const box = subAgentEl({ model: worker, messages: [] });
   el.open = true; el.appendChild(box); el._sub = box; icons();
-  const sub = { chatId: run.chatId, abort: run.abort, row: run.row, body: $('.body', box), skills: run.skills, worker: true,
+  const tiny = isTiny(worker);
+  const sub = { chatId: run.chatId, abort: run.abort, row: run.row, body: $('.body', box), skills: run.skills, worker: true, tiny,
     prefs: { ...structuredClone(run.prefs), model: worker, coord: false, think: 'auto', budget: null } };
+  const rounds = tiny ? TINY_ROUNDS : WORKER_ROUNDS;
   const c = { messages: [{ role: 'user', content: String(args.task || '') }] };
   el._subRun = { model: worker, messages: c.messages };   // saved with the result, to show and copy it later
   let last = null;
   try {
-    for (let round = 0; round <= WORKER_ROUNDS; round++) {
-      sub.tools = round < WORKER_ROUNDS ? activeTools(sub.prefs) : [];
+    for (let round = 0; round <= rounds; round++) {
+      sub.tools = round >= rounds ? [] : tiny ? [...(S.cfg.quote_tools || [])] : activeTools(sub.prefs);
       last = await streamOnce(c, sub, sub.tools);
       c.messages.push(last);
       if (!last.tool_calls?.length || run.abort.signal.aborted) break;
@@ -270,7 +281,11 @@ async function runWorker(args, run, el) {
     return `Error: the helper failed (${e.message}).`;
   }
   if (last?._error) return `Error: ${last._error}`;
-  return last?.content?.trim() || 'Error: the helper finished without a report.';
+  const report = last?.content?.trim() || 'Error: the helper finished without a report.';
+  if (!tiny) return report;
+  // a small model can misread its data: give the coordinator the tool's own lines too
+  const data = c.messages.filter(m => m.role === 'tool').map(m => `- ${m.content}`);
+  return data.length ? `${report}\n\nData the tool returned:\n${data.join('\n')}` : report;
 }
 
 function activeTools(prefs = S.prefs) {
@@ -372,6 +387,15 @@ function renderTopbar() {
     return `<button class="pill ${on ? 'on' : ''}" data-pill="${k}" aria-pressed="${on}" title="${esc(what)} · ${t(on ? 'pill.on' : 'pill.off')}">`
       + `${icon(ic)}<span class="lbl">${esc(pillLabel(k, lbl))}</span>${on ? icon('check', 'tick') : ''}</button>`;
   }).join('');
+  // With Coordinate on: which model does the work
+  const coordOn = S.prefs.coord && usable.some(([k]) => k === 'coord');
+  $('#workerPop').classList.toggle('hidden', !coordOn);
+  if (coordOn) {
+    $('#workerBtn').innerHTML = `${icon('bot')}<span class="lbl">${esc(t('chip.worker', { model: modelName(workerModel(S.prefs)) || '?' }))}</span>${icon('chevron-down')}`;
+    const opts = S.models.filter(m => CHAT_TYPES.has(m.model_type) && (m.cloud || m.loaded || m.id === S.prefs.worker));
+    $('#workerMenu').innerHTML = `<div class="menu-item" data-worker="">${t('settings.workerAuto')}${!S.prefs.worker ? icon('check', 'tick') : ''}</div>`
+      + opts.map(m => `<div class="menu-item" data-worker="${esc(m.id)}">${esc(m.label || m.id)}${m.id === S.prefs.worker ? icon('check', 'tick') : ''}</div>`).join('');
+  }
   $('#plusMenu').innerHTML = `
     <div class="menu-item" data-act="image">${icon('image')}${t('composer.image')}</div>
     <div class="menu-item" data-act="doc">${icon('file-text')}${t('composer.document')}</div>
@@ -792,6 +816,7 @@ ${list.map(s => `- ${s.name}: ${s.description}`).join('\n')}`;
 }
 
 function systemPrompt(run) {
+  if (run.tiny) return TINY_NOTE;
   const p = run.prefs;
   return [p.system, p.coord ? coordNote(p) : '', run.worker ? WORKER_NOTE : '', p.files ? WORKSPACE_NOTE : '',
     p.skills ? skillsNote(run.skills) : '',
@@ -1043,6 +1068,7 @@ async function runTool(tc, run) {
     else if (isSkillTool(name)) content = (await local('/skills/run', { root: run.prefs.skillsDir, name, args })).result;
     else if (name === 'delegate_task') content = await runWorker(args, run, el);
     else if (isImageTool(name)) content = (await local('/images/run', { root: run.prefs.workspace, args })).result;
+    else if (isQuoteTool(name)) content = (await local('/quotes/run', { args })).result;
     else if (isBrowserTool(name)) { content = (await local('/browser/tool', { name, args })).result; pollBrowser(); }
     else {
       const route = run.prefs.web ? WEB_ROUTES[name] : null;
@@ -1581,6 +1607,11 @@ function bind() {
     } else if (it.dataset.toggle) {   // stays open, like the oMLX menu (the re-render detaches the clicked item)
       e.stopPropagation(); S.prefs[it.dataset.toggle] = !S.prefs[it.dataset.toggle]; save(); renderTopbar();
     }
+  };
+  $('#workerBtn').onclick = () => toggleMenu('#workerMenu');
+  $('#workerMenu').onclick = e => {
+    const it = e.target.closest('[data-worker]');
+    if (it) { S.prefs.worker = it.dataset.worker || null; save(); closeMenus(); renderTopbar(); }
   };
   $('#toolPills').onclick = e => {
     const b = e.target.closest('[data-pill]');

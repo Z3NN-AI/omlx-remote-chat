@@ -24,6 +24,7 @@
   "chip.skillsTitle": "Let the model use your skills",
   "chip.web": "Web",
   "chip.webTitle": "Web search",
+  "chip.worker": "Helper: {model}",
   "common.back": "Back",
   "common.cancel": "Cancel",
   "common.choose": "Choose…",

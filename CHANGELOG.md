@@ -13,6 +13,8 @@ All notable changes to this project are listed here. Versions follow [semantic v
 - Copy a whole conversation as Markdown (button at the top), with thinking, tool calls, results and what the helper did, for example to paste it into a bug report. Long results are shortened.
 - Your questions have copy, edit and "send again" buttons; editing or sending again removes everything below that question.
 - What the helper did is saved with the conversation and still shown inside its task after the answer ends.
+- With Coordinate on, a "Helper" picker appears next to the switch.
+- Apple's models (`system`, `pcc`) can be helpers: as they have a tiny context, they get only a `stock_quote` tool (latest price, change and date of an index or share, in one line, from Yahoo Finance) and a two-line prompt, and the coordinator gets the tool's own lines with their report.
 
 ### Changed
 - The tool switches under the message box (Web, Folder, Skills, MCP) are always visible: filled with a tick when on, grey when off, one click toggles them.

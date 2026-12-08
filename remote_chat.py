@@ -34,6 +34,7 @@ import httpx
 import browser
 import images
 import providers
+import quotes
 import skills
 import translator
 import workspace
@@ -120,7 +121,7 @@ def public_config():
         "default_model": cfg.get("default_model"), "max_rounds": cfg.get("max_tool_rounds", 50),
         "default_workspace": str(workspace.DEFAULT_ROOT), "default_skills": str(skills.DEFAULT_ROOT),
         "file_tools": workspace.TOOLS, "skill_tools": skills.TOOLS, "languages": languages(),
-        "images": images.available(), "image_tools": images.TOOLS,
+        "images": images.available(), "image_tools": images.TOOLS, "quote_tools": quotes.TOOLS,
     }
 
 
@@ -273,6 +274,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/local/images/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": images.run(req.get("root"), req.get("args") or {})})
+        if path == "/local/quotes/run" and method == "POST":
+            return self.send_json({"result": quotes.run(self.json_body().get("args") or {})})
         if path == "/local/image":  # show an image the model created (image files only)
             p = Path(q.get("path", ""))
             if not p.is_absolute() or p.suffix.lower() not in images.IMAGE_EXT or not p.is_file():
