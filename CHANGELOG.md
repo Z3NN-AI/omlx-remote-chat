@@ -4,9 +4,16 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 ## [Unreleased]
 
+### Changed
+- Looking up a name prefers what matches it exactly and follows Yahoo's order, so "Google" is Alphabet and not an index about it; receipts of other countries and OTC listings come last.
+
 ### Added
 - `calculate` tool for every model: exact arithmetic (sums, percentages, changes…) instead of doing it "in its head". Only numbers, operators and a few math functions are accepted; the expression is parsed, never run as code.
 - `stock_history` (with the Web switch on): closing prices of an index or share over 5 days to its whole history, with start, end, change, highest and lowest close and a short table, using the yfinance library. With `chart` it draws a line chart, saves it as PNG in `charts/` in the workspace and shows it in the chat.
+- `company_financials` (with Web on): a company's yearly or quarterly figures from its financial statements (revenue, profits, EBITDA, cash flow, free cash flow, buybacks, dividends, cash, debt, equity, shares and approximate earnings per share) plus market cap and P/E, from Yahoo Finance.
+- `earnings_card` (with Web on): a 16:9 image with a company's latest quarterly results, like the ones on market streams: logo, fiscal quarter, price and market cap, and 2 rows of 3 boxes (revenue, net income, EPS against the analysts' estimate, free cash flow, gross margin, debt), each with its change against the same quarter a year before in green or red. Dark or light, in the app's language, saved as PNG and shown in the chat.
+- `create_chart` (with the Folder switch on): a bar or line chart from the numbers the model gives, with an optional right axis for series on another scale, saved as PNG in `charts/` (light theme by default, for slides) and shown in the chat.
+- `show_file` (with the Folder switch on): the model can open a workspace file in the side browser (an HTML page it wrote, a chart, an image, a PDF). Relative links between files of the folder work.
 - `stock_quote` is also available to every model with the Web switch on (before, only to Apple's models as helpers). Apple's models as helpers now get `stock_quote` and `calculate`.
 
 ## [1.2.0] - 2026-12-08

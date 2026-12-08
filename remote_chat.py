@@ -27,12 +27,14 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
 
 import browser
 import calc
+import cards
+import charts
 import images
 import providers
 import quotes
@@ -48,6 +50,8 @@ DATA = Path.home() / "Library" / "Application Support" / APP_NAME
 CONFIG = DATA / "config.json"
 STATE = DATA / "state.json"
 TOKEN = secrets.token_urlsafe(24)
+PORT = 0
+WS_KEYS = {}  # key -> workspace folder, for files shown in the side browser (/ws/<key>/<path>)
 
 cfg = {}
 omlx = None
@@ -124,7 +128,24 @@ def public_config():
         "file_tools": workspace.TOOLS, "skill_tools": skills.TOOLS, "languages": languages(),
         "images": images.available(), "image_tools": images.TOOLS, "quote_tools": quotes.TOOLS,
         "history_tools": quotes.HISTORY_TOOLS, "calc_tools": calc.TOOLS,
+        "chart_tools": charts.TOOLS, "show_tools": browser.SHOW_TOOLS, "card_tools": cards.TOOLS,
     }
+
+
+def show_file(root, args):
+    """Open a workspace file in the side browser (show_file tool)."""
+    rel = str(args.get("path") or "").strip()
+    try:
+        folder = Path(root or workspace.DEFAULT_ROOT).expanduser().resolve()
+        f = workspace._safe(folder, rel)
+        if not f.is_file():
+            return f"Error: '{rel}' is not a file in the workspace."
+        key = next((k for k, v in WS_KEYS.items() if v == folder), None) or secrets.token_urlsafe(16)
+        WS_KEYS[key] = folder
+        browser.open_url(f"http://127.0.0.1:{PORT}/ws/{key}/{quote(str(f.relative_to(folder)))}", wait=False)
+    except Exception as e:  # shown to the model as the tool result
+        return f"Error: {e}"
+    return f"Opened {f.relative_to(folder)} in the side browser, next to the chat."
 
 
 def languages():
@@ -285,6 +306,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/local/quotes/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": quotes.run(req.get("name"), req.get("root"), req.get("args") or {})})
+        if path == "/local/cards/run" and method == "POST":
+            req = self.json_body()
+            return self.send_json({"result": cards.run(req.get("root"), req.get("args") or {}, req.get("lang") or "en")})
+        if path == "/local/charts/run" and method == "POST":
+            req = self.json_body()
+            return self.send_json({"result": charts.run(req.get("root"), req.get("args") or {})})
         if path == "/local/calc/run" and method == "POST":
             return self.send_json({"result": calc.run(self.json_body().get("args") or {})})
         if path == "/local/image":  # show an image the model created (image files only)
@@ -315,6 +342,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(browser.state())
         if path == "/local/browser/tool" and method == "POST":
             req = self.json_body()
+            if req.get("name") == "show_file":
+                return self.send_json({"result": show_file(req.get("root"), req.get("args") or {})})
             return self.send_json({"result": browser.run(req.get("name"), req.get("args") or {})})
         if path == "/local/chat" and method == "POST":
             return self.cloud_chat()
@@ -337,7 +366,31 @@ class Handler(BaseHTTPRequestHandler):
             return self.translate(method, path, q)
         if path.startswith(("/api/", "/local/")):
             return self.send_json({"error": {"message": "not found"}}, 404)
+        if path.startswith("/ws/"):
+            return self.workspace_file(path)
         self.static(path)
+
+    def workspace_file(self, path):
+        """A workspace file for the side browser. The key in the URL stands for the folder (pages shown there
+        never get the app's token), and relative links between files of the folder work."""
+        _, _, key, rel = (path.split("/", 3) + [""])[:4]
+        root = WS_KEYS.get(key)
+        try:
+            f = workspace._safe(root, unquote(rel)) if root else None
+        except ValueError:
+            f = None
+        if not f or not f.is_file():
+            return self.send_json({"error": "not found"}, 404)
+        data = f.read_bytes()
+        ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/"):
+            ctype += "; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
 
     def cloud_chat(self):
         body = self.json_body()
@@ -475,8 +528,10 @@ def dock_identity():
 def main():
     migrate_legacy()
     load_config()
+    global PORT
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
+    PORT = server.server_port
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/?t={TOKEN}"
     if "--browser" in sys.argv:

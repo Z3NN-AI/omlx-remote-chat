@@ -36,6 +36,15 @@ TOOLS = [
             "url": {"type": "string", "description": "Absolute http or https URL."}}, "required": ["url"]}}},
 ]
 
+# Files of the workspace (HTML pages, charts, images, PDF) shown in the side browser.
+SHOW_TOOLS = [{"type": "function", "function": {
+    "name": "show_file",
+    "description": "Open a file of the workspace in the side browser, next to the chat, so the user sees it: an HTML "
+                   "page you wrote (charts, diagrams, trees, slides), an image or chart, or a PDF.",
+    "parameters": {"type": "object", "properties": {
+        "path": {"type": "string", "description": "Path in the workspace, e.g. 'reports/tree.html'."}},
+        "required": ["path"]}}}]
+
 _panel = None
 
 

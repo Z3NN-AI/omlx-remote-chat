@@ -217,7 +217,9 @@ function genParams(prefs = S.prefs) {
 const toolNames = list => new Set((list || []).map(x => x.function.name));
 const isFileTool = name => toolNames(S.cfg.file_tools).has(name);
 const isSkillTool = name => toolNames(S.cfg.skill_tools).has(name);
-const isBrowserTool = name => toolNames(S.cfg.browser_tools).has(name);
+const isBrowserTool = name => toolNames(S.cfg.browser_tools).has(name) || toolNames(S.cfg.show_tools).has(name);
+const isChartTool = name => toolNames(S.cfg.chart_tools).has(name);
+const isCardTool = name => toolNames(S.cfg.card_tools).has(name);
 const isImageTool = name => toolNames(S.cfg.image_tools).has(name);
 const isFinanceTool = name => toolNames(S.cfg.quote_tools).has(name) || toolNames(S.cfg.history_tools).has(name);
 const isCalcTool = name => toolNames(S.cfg.calc_tools).has(name);
@@ -473,9 +475,11 @@ function activeTools(prefs = S.prefs) {
   const up = omlxUp();   // web search and MCP tools run on the oMLX server
   const tools = prefs.web && up ? [...WEB_TOOLS] : [];
   tools.push(...(S.cfg.calc_tools || []));   // exact sums, always
-  if (prefs.web) tools.push(...(S.cfg.quote_tools || []), ...(S.cfg.history_tools || []));   // market data from Yahoo Finance
+  if (prefs.web) tools.push(...(S.cfg.quote_tools || []), ...(S.cfg.history_tools || []), ...(S.cfg.card_tools || []));   // market data from Yahoo Finance
   if (prefs.files) tools.push(...(S.cfg.file_tools || []));
   if (prefs.files && S.cfg.images) tools.push(...(S.cfg.image_tools || []));   // saved in the workspace
+  if (prefs.files) tools.push(...(S.cfg.chart_tools || []));
+  if (prefs.files && S.cfg.browser) tools.push(...(S.cfg.show_tools || []));   // workspace files in the side browser
   if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
   if (prefs.mcp && up) tools.push(...S.mcpTools.filter(x => !(prefs.web && WEB_ROUTES[x.function.name])));
   if (S.cfg.browser && (prefs.web || S.browser.open)) tools.push(...(S.cfg.browser_tools || []));
@@ -840,7 +844,7 @@ function toolEl(tc, result, running) {
   $('.tool-body', d).textContent = result ?? t('tool.running');
   if (typeof result === 'string' && result.startsWith('Error')) d.classList.add('err');
   // an image made with Image Playground, or a chart, is shown under its tool call
-  const img = (isImageTool(tc.function.name) || isFinanceTool(tc.function.name)) && typeof result === 'string'
+  const img = (isImageTool(tc.function.name) || isFinanceTool(tc.function.name) || isChartTool(tc.function.name) || isCardTool(tc.function.name)) && typeof result === 'string'
     && result.match(/\(full path: (.+?\.png)\)/);
   if (img) {
     const wrap = document.createElement('div');
@@ -1258,7 +1262,9 @@ async function runTool(tc, run) {
     else if (isImageTool(name)) content = (await local('/images/run', { root: run.prefs.workspace, args })).result;
     else if (isFinanceTool(name)) content = (await local('/quotes/run', { name, root: run.prefs.workspace, args })).result;
     else if (isCalcTool(name)) content = (await local('/calc/run', { args })).result;
-    else if (isBrowserTool(name)) { content = (await local('/browser/tool', { name, args })).result; pollBrowser(); }
+    else if (isBrowserTool(name)) { content = (await local('/browser/tool', { name, args, root: run.prefs.workspace })).result; pollBrowser(); }
+    else if (isChartTool(name)) content = (await local('/charts/run', { root: run.prefs.workspace, args })).result;
+    else if (isCardTool(name)) content = (await local('/cards/run', { root: run.prefs.workspace, args, lang: document.documentElement.lang })).result;
     else {
       const route = run.prefs.web ? WEB_ROUTES[name] : null;
       // let the user see the page the model is reading

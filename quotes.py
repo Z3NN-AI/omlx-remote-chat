@@ -6,12 +6,11 @@ stock_history uses the yfinance library and can draw a chart, saved as PNG in th
 import datetime as dt
 import re
 import unicodedata
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
 
-import workspace
+import charts
 
 TOOLS = [{"type": "function", "function": {
     "name": "stock_quote",
@@ -31,12 +30,21 @@ HISTORY_TOOLS = [{"type": "function", "function": {
                    "description": "How far back. Default 1mo."},
         "chart": {"type": "boolean", "description": "Draw a chart too. Default false."}},
         "required": ["name"]}}}]
+HISTORY_TOOLS.append({"type": "function", "function": {
+    "name": "company_financials",
+    "description": "A company's figures from its financial statements, yearly (last 4-5 years) or quarterly: revenue, "
+                   "profits, EBITDA, cash flow, free cash flow, buybacks, dividends, cash, debt, equity, shares and "
+                   "earnings per share, plus market cap and P/E now. Values in millions.",
+    "parameters": {"type": "object", "properties": {
+        "name": {"type": "string", "description": "Company or its ticker for a given exchange, e.g. 'Google', "
+                                                  "'Toyota', 'ITX.MC' (Inditex in Madrid)."},
+        "period": {"type": "string", "enum": ["yearly", "quarterly"], "description": "Default yearly."}},
+        "required": ["name"]}}})
 # one close per day up to a year, then per week, then per month
 PERIODS = {"5d": "1d", "1mo": "1d", "3mo": "1d", "6mo": "1d", "1y": "1d", "2y": "1wk", "5y": "1wk", "10y": "1mo", "max": "1mo"}
 MAX_ROWS = 24   # rows of the table given to the model
 
 HEADERS = {"User-Agent": "Mozilla/5.0"}
-KIND_ORDER = {"INDEX": 0, "EQUITY": 1, "ETF": 2}   # "DAX" is also an ETF: prefer the index
 
 # The main index of each market, also by country (English and Spanish). Yahoo's search gets some of them wrong:
 # "Shanghai" finds a Hong Kong share, "Shanghai Composite" the total return index, "Bovespa" an ETF.
@@ -89,26 +97,37 @@ def _norm(name):
 ALIASES = {alias: sym for sym, names in MAIN_INDEXES.items() for alias in names.split(", ")}
 
 
-def _symbol(client, name):
+def _symbol(client, name, kinds=("INDEX", "EQUITY", "ETF")):
+    found = candidates(client, name, kinds)
+    return found[0] if found else None
+
+
+def candidates(client, name, kinds=("INDEX", "EQUITY", "ETF")):
+    """Symbols for a name, best first."""
     r = client.get("https://query2.finance.yahoo.com/v1/finance/search",
-                   params={"q": name, "quotesCount": 6, "newsCount": 0})
+                   params={"q": name, "quotesCount": 8, "newsCount": 0})
     r.raise_for_status()
-    found = [x for x in r.json().get("quotes", []) if x.get("symbol") and x.get("quoteType") in KIND_ORDER]
-    if not found:
-        return None
+    found = [x for x in r.json().get("quotes", []) if x.get("symbol") and x.get("quoteType") in kinds]
     q = name.strip().upper()
-    # indexes first; among them, the one whose symbol is exactly the name ("WIG" is WIG.WA, not WIG20.WA)
-    return min(found, key=lambda x: (KIND_ORDER[x["quoteType"]],
-                                     x["symbol"].lstrip("^").split(".")[0].upper() != q))["symbol"]
+
+    def rank(item):
+        i, x = item
+        sym = x["symbol"].upper()
+        exact = q in (sym, sym.lstrip("^").split(".")[0])   # "WIG" is WIG.WA, "ITX.MC" is ITX.MC
+        secondary = "CDR" in (x.get("shortname") or "").upper() or x.get("exchange") == "PNK"   # other countries' receipts, OTC
+        return (not exact, x["quoteType"] == "ETF", secondary, i)   # then Yahoo's own order
+    return [x["symbol"] for _, x in sorted(enumerate(found), key=rank)]
 
 
-def _resolve(client, name):
-    return ALIASES.get(_norm(name)) or _symbol(client, name)
+def _resolve(client, name, kinds=("INDEX", "EQUITY", "ETF")):
+    return (ALIASES.get(_norm(name)) if "INDEX" in kinds else None) or _symbol(client, name, kinds)
 
 
 def run(name, root, args):
     if name == "stock_history":
         return history(root, args)
+    if name == "company_financials":
+        return financials(args)
     return quote(args)
 
 
@@ -192,26 +211,104 @@ def history(root, args):
 
 
 def _chart(root, sym, title, cur, period, closes):
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.figure import Figure   # no pyplot: safe outside the main thread
-    root = Path(root or workspace.DEFAULT_ROOT).expanduser()
-    root.mkdir(parents=True, exist_ok=True)
-    root = root.resolve()
-    stamp = dt.datetime.now().strftime("%Y-%m-%d %H%M")
-    out = workspace._safe(root, f"charts/{re.sub(r'[^A-Za-z0-9.-]+', '', sym) or 'chart'} {period} {stamp}.png")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    fig = Figure(figsize=(8, 4), dpi=150, facecolor="#0f1115")
-    FigureCanvasAgg(fig)
-    ax = fig.add_subplot(facecolor="#0f1115")
+    fig, ax = charts.figure("dark")
     ax.plot(closes.index, closes.values, color="#8b7bff", linewidth=1.8)
     ax.fill_between(closes.index, closes.values, closes.min(), color="#8b7bff", alpha=.12)
     ax.set_title(f"{title} · {period}", color="#e7e9ee", fontsize=11, loc="left")
-    ax.set_ylabel(cur, color="#8d95a3")
-    ax.tick_params(colors="#8d95a3", labelsize=8)
-    ax.grid(color="#272d37", linewidth=.6)
-    for side in ax.spines.values():
-        side.set_color("#272d37")
+    ax.set_ylabel(cur)
+    ax.grid(axis="x", color="#272d37", linewidth=.6)
     fig.autofmt_xdate()
-    fig.tight_layout()
-    fig.savefig(out, facecolor=fig.get_facecolor())
-    return f"Chart saved to {out.relative_to(root)} (full path: {out}). It is shown to the user in the chat."
+    name = f"charts/{re.sub(r'[^A-Za-z0-9.-]+', '', sym) or 'chart'} {period} {dt.datetime.now():%Y-%m-%d %H%M}.png"
+    return charts.saved(*charts.save(fig, root, name))
+
+
+# Company figures: rows of yfinance's statements (first name found wins), in millions.
+FIN_ROWS = [
+    ("Revenue", "income", ["Total Revenue", "Operating Revenue"]),
+    ("Gross profit", "income", ["Gross Profit"]),
+    ("Operating income", "income", ["Operating Income"]),
+    ("EBITDA", "income", ["EBITDA", "Normalized EBITDA"]),
+    ("Net income", "income", ["Net Income", "Net Income Common Stockholders"]),
+    ("Operating cash flow", "cash", ["Operating Cash Flow"]),
+    ("Capital expenditure", "cash", ["Capital Expenditure"]),
+    ("Free cash flow", "cash", ["Free Cash Flow"]),
+    ("Share buybacks", "cash", ["Repurchase Of Capital Stock"]),
+    ("Dividends paid", "cash", ["Cash Dividends Paid", "Common Stock Dividend Paid"]),
+    ("Cash and equivalents", "balance", ["Cash And Cash Equivalents", "Cash Cash Equivalents And Short Term Investments"]),
+    ("Total debt", "balance", ["Total Debt"]),
+    ("Shareholders' equity", "balance", ["Stockholders Equity", "Common Stock Equity"]),
+    ("Shares outstanding", "balance", ["Ordinary Shares Number", "Share Issued"]),
+]
+
+
+def financials(args):
+    name = str(args.get("name") or "").strip()
+    quarterly = args.get("period") == "quarterly"
+    if not name:
+        return "Error: give the name of a company."
+    try:
+        with httpx.Client(headers=HEADERS, timeout=15) as client:
+            syms = candidates(client, name, kinds=("EQUITY",))
+    except httpx.HTTPError as e:
+        return f"Error: the quote service did not answer ({e})."
+    if not syms:
+        return f"Error: no company found for '{name}'."
+    import yfinance as yf
+    q = "quarterly_" if quarterly else ""
+    for sym in syms[:4]:   # some listings (other exchanges) have no statements: try the next one
+        try:
+            t = yf.Ticker(sym)
+            sheets = {"income": getattr(t, f"{q}income_stmt"), "cash": getattr(t, f"{q}cashflow"),
+                      "balance": getattr(t, f"{q}balance_sheet")}
+        except Exception:  # yfinance raises many kinds of errors
+            continue
+        if not sheets["income"].empty:
+            break
+    else:
+        return f"Error: Yahoo Finance has no financial statements for {', '.join(syms[:4])}."
+    try:
+        info = t.info or {}
+    except Exception:
+        info = {}
+    dates = sorted({c for df in sheets.values() for c in df.columns}, reverse=True)[:5 if not quarterly else 6]
+    if not dates:
+        return f"Error: Yahoo Finance has no financial statements for {sym} (indexes and funds have none)."
+
+    def row(kind, names):
+        df = sheets[kind]
+        for n in names:
+            if n in df.index:
+                return {d: df.at[n, d] for d in df.columns}
+        return None
+    rows = []
+    for label, kind, names in FIN_ROWS:
+        r = row(kind, names)
+        if r:
+            rows.append((label, r))
+    got = dict(rows)
+    ni, sh = got.get("Net income"), got.get("Shares outstanding")
+    if ni and sh:   # Yahoo gives no yearly EPS: approximate it
+        rows.append(("EPS (approx.: net income / shares)", {d: ni[d] / sh[d] for d in ni if d in sh and sh[d]}))
+
+    dates = [d for d in dates if any(r.get(d) == r.get(d) and r.get(d) is not None for _, r in rows)]   # drop empty periods
+
+    def cell(label, v):
+        if v is None or v != v:   # missing or NaN
+            return "–"
+        if label.startswith("EPS"):
+            return f"{v:,.2f}"
+        return f"{v / 1e6:,.0f}"
+    cur = info.get("financialCurrency") or info.get("currency") or ""
+    head = "Period ends: " + " | ".join(d.strftime("%Y-%m-%d") for d in dates)
+    out = [f"{info.get('longName') or sym} ({sym}), {'quarterly' if quarterly else 'yearly'} figures in {cur} "
+           "millions (EPS and per-share values in units), newest first. Source: Yahoo Finance.", head]
+    out += [f"{label}: " + " | ".join(cell(label, r.get(d)) for d in dates) for label, r in rows]
+    extra = [f"{k}: {fmt(info[key])}" for k, key, fmt in [
+        ("Market cap (millions)", "marketCap", lambda v: f"{v / 1e6:,.0f}"),
+        ("Trailing P/E", "trailingPE", lambda v: f"{v:.2f}"),
+        ("Trailing 12-month EPS", "trailingEps", lambda v: f"{v:.2f}"),
+        ("Dividend yield %", "dividendYield", lambda v: f"{v:.2f}"),
+        ("Sector", "sector", str)] if info.get(key) is not None]
+    if extra:
+        out.append("Now: " + "; ".join(extra) + ".")
+    return "\n".join(out)

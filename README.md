@@ -28,7 +28,7 @@ Run your models on a Mac mini / Mac Studio with oMLX and use them from your lapt
 - **Coordinate**: the model you chat with plans and checks, and a helper model (picked next to the switch) does the work, several tasks in parallel. Apple's small `system` model can be the helper for market data: it only gets a `stock_quote` tool that returns one line per index or share, so its tiny context is enough.
 - **Scheduled tasks**: e.g. "how are the world's stock markets doing?" every weekday at 9:00, each run in a new conversation, with an optional macOS notification and the answer saved in your workspace. Tasks run only while the app is open and never load an oMLX model by themselves: a task that could not run on time waits for you to run it or skip it.
 - **Copy a whole conversation** as Markdown (with tool calls and results), select text with the mouse, and copy, edit or send again any of your questions.
-- **Calculator, quotes, history and charts**: every model has a `calculate` tool for exact sums. With Web on, it can also get the latest price of an index or share, its history (5 days to its whole history) and a chart of it, saved in your workspace and shown in the chat (Yahoo Finance, through the yfinance library).
+- **Calculator, markets, company figures and charts**: every model has a `calculate` tool for exact sums. With Web on, it can get the latest price of an index or share, its history (5 days to its whole history) and a company's yearly or quarterly figures (revenue, profits, cash flow, EPS…) from Yahoo Finance through the yfinance library, or make an earnings card: an image with its latest quarter in 6 boxes, each up or down against a year before, like the ones on market streams. With Folder on, it draws bar and line charts as PNG for your slides and can open any file of your workspace (an HTML page it wrote, a chart, a PDF) in the side browser.
 - **Model management**: load and unload models, see memory use, and search and download MLX models from Hugging Face onto the server.
 - **Document translation**: translate a PDF or EPUB into any language and get a PDF and/or EPUB back, with images, table of contents and quality checks (detects stray Chinese/Japanese/Korean characters and missing text, and retries).
 - **Start oMLX remotely** over SSH when the server Mac is on but oMLX is not running.
@@ -94,7 +94,8 @@ Pull requests with new languages are welcome.
 - The model's file tools are confined to the workspace folder; deletions go to the Trash.
 - Cloud API keys are stored only in `config.json` (readable only by your user) and never sent to the interface.
 - The side browser keeps the logins you make in it. The model can read the page you have open there and open new pages, so do not log in to sensitive sites (bank, email) in it.
-- `stock_quote` and `stock_history` send the index or company name to Yahoo Finance.
+- `stock_quote`, `stock_history`, `company_financials` and `earnings_card` send the index or company name to Yahoo Finance; `earnings_card` also asks Google's icon service for the company website's icon.
+- Workspace files opened in the side browser are served by the local server under a random key for that folder (never the app's token); pages the model writes can run scripts there like any web page.
 - Text from web pages and files is passed to the model as data; still, review what agents do with your files.
 
 ## Changes
