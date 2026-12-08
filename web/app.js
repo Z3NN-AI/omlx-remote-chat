@@ -220,6 +220,8 @@ const isSkillTool = name => toolNames(S.cfg.skill_tools).has(name);
 const isBrowserTool = name => toolNames(S.cfg.browser_tools).has(name) || toolNames(S.cfg.show_tools).has(name);
 const isChartTool = name => toolNames(S.cfg.chart_tools).has(name);
 const isCardTool = name => toolNames(S.cfg.card_tools).has(name);
+const isDecisionTool = name => toolNames(S.cfg.decision_tools).has(name);
+const hasDecisionModel = () => S.models.some(m => m.model_type === 'decision' || m.engine_type === 'decision');
 const isVideoTool = name => toolNames(S.cfg.video_tools).has(name) || toolNames(S.cfg.asr_tools).has(name);
 const isImageTool = name => toolNames(S.cfg.image_tools).has(name);
 const isFinanceTool = name => toolNames(S.cfg.quote_tools).has(name) || toolNames(S.cfg.history_tools).has(name);
@@ -233,7 +235,8 @@ const FEATURES = [
   ['markets', [
     ['quote', 'trending-up', ['web']], ['history', 'chart-line', ['web']],
     ['financials', 'landmark', ['web']], ['card', 'layout-dashboard', ['web', 'files']]]],
-  ['numbers', [['calc', 'calculator', []], ['chart', 'chart-column', ['files']]]],
+  ['numbers', [['calc', 'calculator', []], ['chart', 'chart-column', ['files']],
+    ['decide', 'list-checks', ['files'], () => S.cfg.decision_tools?.length && hasDecisionModel()]]],
   ['videos', [
     ['videodl', 'download', ['web']], ['transcript', 'captions', ['web']],
     ['transcribe', 'audio-lines', ['files'], () => S.cfg.asr_tools?.length]]],
@@ -283,7 +286,7 @@ S.pending = {};   // task id -> the time it was due
 
 const weekday = d => new Date(2024, 0, d || 7).toLocaleDateString(S.prefs.lang || 'en', { weekday: 'short' });   // 1 Jan 2024 was a Monday
 const taskPrefs = task => ({ ...S.prefs, model: task.model, worker: task.worker || null, coord: !!task.coord, web: !!task.web,
-  files: !!task.files, skills: !!task.skills, mcp: !!task.mcp, think: 'auto', budget: null });
+  files: !!task.files, skills: !!task.skills, mcp: !!task.mcp, think: 'auto', budget: null, fromTask: true });
 
 // The last time the task was due (ms), or 0.
 function lastSlot(task, now = new Date()) {
@@ -526,6 +529,7 @@ function activeTools(prefs = S.prefs) {
   if (prefs.files) tools.push(...(S.cfg.chart_tools || []), ...(S.cfg.asr_tools || []));   // charts, transcribing files
   if (prefs.files && S.cfg.browser) tools.push(...(S.cfg.show_tools || []));   // workspace files in the side browser
   if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
+  if (up && hasDecisionModel()) tools.push(...(S.cfg.decision_tools || []));   // small decision models on oMLX
   if (prefs.mcp && up) tools.push(...S.mcpTools.filter(x => !(prefs.web && WEB_ROUTES[x.function.name])));
   if (S.cfg.browser && (prefs.web || S.browser.open)) tools.push(...(S.cfg.browser_tools || []));
   return tools;
@@ -1312,6 +1316,8 @@ async function runTool(tc, run) {
     else if (isCalcTool(name)) content = (await local('/calc/run', { args })).result;
     else if (isBrowserTool(name)) { content = (await local('/browser/tool', { name, args, root: run.prefs.workspace })).result; pollBrowser(); }
     else if (isChartTool(name)) content = (await local('/charts/run', { root: run.prefs.workspace, args })).result;
+    else if (isDecisionTool(name)) content = (await local('/decisions/run', { root: run.prefs.workspace, args,
+      noLoad: !!run.prefs.fromTask })).result;   // a scheduled task never loads a model on the server
     else if (isVideoTool(name)) content = (await local('/videos/run', { name, root: run.prefs.workspace, args })).result;
     else if (isCardTool(name)) content = (await local('/cards/run', { root: run.prefs.workspace, args, lang: document.documentElement.lang })).result;
     else {
