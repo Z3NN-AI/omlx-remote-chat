@@ -224,8 +224,10 @@ const isDecisionTool = name => toolNames(S.cfg.decision_tools).has(name);
 // Decision models answer typed questions with probabilities instead of writing. oMLX marks the ones it runs with its own
 // engine; others (d1-omni, d1-3B, converted D3…) are told by their architecture or marked by the user in Models.
 const isDecisionModel = m => !m.cloud && (m.engine_type === 'decision' || m.model_type === 'decision'
-  || /^(d1_|decision)/.test(m.config_model_type || '') || (S.prefs.decisionMarked || []).includes(m.id));
-const decisionReady = m => m.engine_type === 'decision';   // oMLX answers /v1/decisions with it
+  || /^(d1_|decision)/.test(m.config_model_type || '') || isDecisionEmbedder(m) || (S.prefs.decisionMarked || []).includes(m.id));
+// EmbeddingGemma reads images too: decide uses it zero-shot (similarity with a sentence per option)
+const isDecisionEmbedder = m => m.engine_type === 'embedding' && /^embedding_gemma/.test(m.config_model_type || '');
+const decisionReady = m => m.engine_type === 'decision' || isDecisionEmbedder(m);
 const isChatModel = m => CHAT_TYPES.has(m.model_type) && !isDecisionModel(m);
 const hasDecisionModel = () => S.models.some(m => isDecisionModel(m) && decisionReady(m));
 // The decide tool, with the decision models of the server and the user's choice in its description.

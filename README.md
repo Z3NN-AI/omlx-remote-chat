@@ -101,6 +101,7 @@ Pull requests with new languages are welcome.
 - The side browser keeps the logins you make in it. The model can read the page you have open there and open new pages, so do not log in to sensitive sites (bank, email) in it.
 - `stock_quote`, `stock_history`, `company_financials` and `earnings_card` send the index or company name to Yahoo Finance; `earnings_card` also asks Google's icon service for the company website's icon.
 - `video_download` and `video_transcript` fetch the video from its site with yt-dlp; only download what you may. Transcribing audio runs on this Mac; the first time it downloads the model from Hugging Face.
+- **EmbeddingGemma 2 as a decision model**: pick it in the model list to sort photos by activity, main subject or expression with no training (write the options as short English descriptions).
 - With the Photos helper, `decide` reads your photo library only when you ask it to classify photos (macOS asks for permission once). The photos go, reduced, to your own oMLX server. `photos_album` adds photos to an album only when you ask; nothing is deleted.
 - Workspace files opened in the side browser are served by the local server under a random key for that folder (never the app's token); pages the model writes can run scripts there like any web page.
 - Text from web pages and files is passed to the model as data; still, review what agents do with your files.

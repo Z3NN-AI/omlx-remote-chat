@@ -31,6 +31,20 @@ TEXT_EXT = {".md", ".txt", ".csv"}
 SIDES = {"low": 512, "medium": 768, "high": 1024}   # photos and frames are sent as JPEG of at most this side
 BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"]   # an app opened from the Finder has a short PATH
 
+# EmbeddingGemma 2 (an embedding model that also reads images) answers zero-shot: the picture is compared with a
+# sentence for each option (cosine similarity, then softmax). An option called "other" competes as the closest of
+# some everyday scenes; a yes/no statement competes with those scenes too.
+EMBED_PREFIX = "task: classification | query: "
+EMBED_CONTRAST = 100   # softmax temperature on cosine similarities
+OTHER_NAMES = {"other", "otra", "otro", "otras", "otros", "none", "ninguna", "ninguno", "nada", "else", "resto",
+               "something else", "otra cosa", "nothing"}
+SCENES = ["a photo of food on a plate", "a photo of an animal", "a screenshot of a phone or computer screen",
+          "a landscape", "a photo of a building", "a photo of an object", "a photo of a document or text",
+          "a photo of a room", "a photo of a car", "a photo of plants or flowers", "a photo of people", "a selfie",
+          "a group photo of people posing"]
+EMBEDDERS = set()   # ids of the embedding models in use as decision models
+_vectors = {}       # (model, sentence) -> unit vector
+
 TOOLS = [{"type": "function", "function": {
     "name": "decide",
     "description": "Answer the same short questions about many items at once with a small decision model on the oMLX "
@@ -77,7 +91,12 @@ TOOLS = [{"type": "function", "function": {
         "name": {"type": "string", "description": "Name of the CSV file. A job with the name of an existing table "
                                                  "only adds the items that are not in it yet (e.g. new photos)."},
         "model": {"type": "string", "description": "Decision model to use, only if the user names one. Default: the "
-                                                  "user's choice, else one already loaded, else d1."}},
+                  "user's choice, else one already loaded, else d1. EmbeddingGemma (an embedding model) also works: "
+                  "then write every option and yes/no statement as a short ENGLISH description of the picture ('a "
+                  "person riding a bicycle', 'a photo of a dog', 'a screenshot of a phone screen'); an option called "
+                  "'other' covers the rest. It is good at what the picture is about (activity, main subject, kind of "
+                  "photo, facial expression), not at small details such as someone far away, and it has no score "
+                  "questions."}},
         "required": ["questions"]}}},
     {"type": "function", "function": {
         "name": "decide_jobs",
@@ -140,6 +159,8 @@ def run(client, root, args, allow_load=True, preferred=None, lang="en", name="de
         return f"Error: {e}"
     if not specs:
         return "Error: give texts, files or a folder to decide about."
+    if model in EMBEDDERS and any(q["type"] == "score" for q in questions):
+        return f"Error: {model} is an embedding model and has no score questions: use options, or a decision model."
     out = _csv_path(folder, args.get("name"))
     if out.exists() and len(specs) > SYNC_MAX and _first_line(out) != _header(questions):
         return f"Error: {out.relative_to(folder)} already has a table with other questions: choose another name."
@@ -171,6 +192,8 @@ def _root(root):
 
 
 def _ask(client, model, questions, content):
+    if model in EMBEDDERS:
+        return _ask_embedder(client, model, questions, content)
     body = {"model": model, "questions": questions,
             "input": content if isinstance(content, str) else
             [{"role": "user", "content": [{"type": "input_image", "image_url": content["image"]}]}]}
@@ -178,6 +201,61 @@ def _ask(client, model, questions, content):
     if r.status_code != 200:
         raise RuntimeError(f"the decision model answered {r.status_code}: {r.text[:300]}")
     return _answers(r.json())
+
+
+def _unit(v):
+    n = math.sqrt(sum(x * x for x in v)) or 1.0
+    return [x / n for x in v]
+
+
+def _dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def _embed(client, model, body):
+    r = client.post("/v1/embeddings", json={"model": model, **body}, timeout=300)
+    if r.status_code != 200:
+        raise RuntimeError(f"the embedding model answered {r.status_code}: {r.text[:300]}")
+    return [_unit(d["embedding"]) for d in r.json()["data"]]
+
+
+def _sentences(client, model, texts):
+    missing = [t for t in dict.fromkeys(texts) if (model, t) not in _vectors]
+    if missing:
+        for t, v in zip(missing, _embed(client, model, {"input": [EMBED_PREFIX + t for t in missing]})):
+            _vectors[(model, t)] = v
+    return [_vectors[(model, t)] for t in texts]
+
+
+def _softmax(sims):
+    top = max(sims)
+    e = [math.exp(EMBED_CONTRAST * (s - top)) for s in sims]
+    return [x / sum(e) for x in e]
+
+
+def _ask_embedder(client, model, questions, content):
+    item = {"input": [EMBED_PREFIX + content]} if isinstance(content, str) else {"items": [{"image": content["image"]}]}
+    v = _embed(client, model, item)[0]
+    scenes = _sentences(client, model, SCENES)
+    other = max(_dot(v, s) for s in scenes)
+    out = {}
+    for q in questions:
+        if q["type"] == "choice":
+            vecs = _sentences(client, model, q["choices"])
+            sims = [other if c.strip().lower() in OTHER_NAMES else _dot(v, e) for c, e in zip(q["choices"], vecs)]
+            p = _softmax(sims)
+            i = max(range(len(p)), key=p.__getitem__)
+            out[q["name"]] = {"value": q["choices"][i], "p": round(p[i], 3)}
+        else:   # yes/no: the statement against the everyday scenes that do not mean almost the same
+            e = _sentences(client, model, [q["instructions"]])[0]
+            rivals = [_dot(v, s) for s in scenes if _dot(e, s) < 0.9]
+            p = round(_softmax([_dot(v, e), *rivals])[0], 3)
+            out[q["name"]] = {"value": p, "p": p}
+    return out
+
+
+def _is_embedder(m):
+    return m.get("engine_type") == "embedding" and str(m.get("config_model_type") or "").startswith("embedding_gemma")
 
 
 # ---------- items: described first, loaded one by one (a thousand photos do not fit in memory) ----------
@@ -658,13 +736,15 @@ def _model(client, allow_load, wanted=None):
     making room if needed)."""
     models = client.get("/v1/models/status", timeout=15).json().get("models", [])
     dec = [m for m in models if m.get("engine_type") == "decision"]
-    if not dec:
+    if not dec and not wanted:
         raise ValueError("the oMLX server has no decision model")
     if wanted:
-        m = next((m for m in dec if m["id"].lower() == wanted.lower()), None)
+        m = next((m for m in dec + [x for x in models if _is_embedder(x)] if m["id"].lower() == wanted.lower()), None)
+        if m and _is_embedder(m):
+            EMBEDDERS.add(m["id"])
         if not m:
             raise ValueError(f"'{wanted}' is not a decision model that oMLX can run. These are: "
-                             + ", ".join(x["id"] for x in dec))
+                             + ", ".join(x["id"] for x in dec + [x for x in models if _is_embedder(x)]))
         if not m.get("loaded") and not allow_load:
             raise ValueError(f"{m['id']} is not loaded, and scheduled tasks never load models; load it in Models")
         return m["id"]
