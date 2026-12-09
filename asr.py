@@ -2,13 +2,20 @@
 
 Each transcription runs in its own process, one at a time, so the memory is given back when it ends.
 The model (~1.6 GB) is downloaded from Hugging Face the first time.
+Dictation: the window's microphone button records the Mac's default input with ffmpeg until it is pressed again;
+meanwhile a process with the model loaded shows the text as it is said (each sentence is kept at a pause), and
+the recording is deleted at the end.
 Run as a script: python asr.py <audio file> <language or auto>  ->  JSON {text, segments: [{start, text}]}
+                 python asr.py live <growing 16 kHz s16le file> <language or auto>  (dictation; see _live)
 """
 import json
 import platform
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 from pathlib import Path
 
 MODEL = "nativ-community/cohere-transcribe-2.0-4bit"
@@ -55,6 +62,147 @@ def transcribe(path, language=None, timeout=3600):
     return json.loads(r.stdout.strip().splitlines()[-1])
 
 
+_mic = None   # the dictation going on: {rec, live, dir, done, preview, error, thread}
+
+
+def _ffmpeg():
+    from videos import _ffmpeg as folder   # here, not at the top: videos imports this module
+    return folder() and str(Path(folder()) / "ffmpeg")
+
+
+def mic_available():
+    return available() and bool(_ffmpeg())
+
+
+def mic_start(language=None):
+    """Start recording the Mac's microphone (the default input) until mic_stop; a process with the model loaded
+    turns it into text as it is said (mic_state)."""
+    global _mic
+    mic_cancel()
+    lang = (language or "").lower()[:2]
+    d = Path(tempfile.mkdtemp(prefix="omlx-mic-"))
+    pcm = d / "voice.pcm"   # raw 16 kHz mono, readable while it grows
+    rec = subprocess.Popen([_ffmpeg(), "-hide_banner", "-loglevel", "error", "-f", "avfoundation", "-i", ":default",
+                            "-ac", "1", "-ar", "16000", "-flush_packets", "1", "-f", "s16le", str(pcm)],   # written at once
+                           stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    live = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "live", str(pcm),
+                             lang if lang in LANGUAGES else "auto"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    state = {"rec": rec, "live": live, "dir": d, "done": [], "preview": "", "error": None}
+
+    def follow():
+        for line in live.stdout:
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if msg.get("text"):
+                state["done"].append(msg["text"])
+            state["preview"] = msg.get("preview", "")
+        if live.wait():
+            lines = [x for x in live.stderr.read().strip().splitlines() if x.strip()]
+            state["error"] = lines[-1] if lines else "the transcription failed"
+    state["thread"] = threading.Thread(target=follow, daemon=True)
+    state["thread"].start()
+    _mic = state
+    time.sleep(0.5)
+    if rec.poll() is not None:   # the microphone could not be opened (or access was denied)
+        lines = rec.stderr.read().decode(errors="replace").strip().splitlines()
+        mic_cancel()
+        raise RuntimeError(lines[-1] if lines else "the microphone could not be opened")
+
+
+def mic_state():
+    """What has been said so far: the finished sentences and, after them, the one being said."""
+    if not _mic:
+        return {"text": "", "recording": False}
+    return {"text": " ".join(_mic["done"] + [_mic["preview"]]).strip(), "recording": True, "error": _mic["error"]}
+
+
+def mic_stop():
+    """Stop recording and return all that was said, as text."""
+    if not _mic:
+        raise RuntimeError("the microphone is not recording")
+    try:
+        _mic["rec"].communicate(b"q", timeout=10)   # ffmpeg writes what it still has
+    except subprocess.TimeoutExpired:
+        _mic["rec"].kill()
+    _mic["live"].stdin.close()   # the live process transcribes the rest and ends
+    _mic["thread"].join(timeout=120)
+    text, error = " ".join(_mic["done"]).strip(), _mic["error"]
+    mic_cancel()
+    if error and not text:
+        raise RuntimeError(error)
+    return text
+
+
+def mic_cancel():
+    global _mic
+    if _mic:
+        for proc in (_mic["rec"], _mic["live"]):
+            if proc.poll() is None:
+                proc.kill()
+        shutil.rmtree(_mic["dir"], ignore_errors=True)
+    _mic = None
+
+
+def _speech_end(audio, rate=16000):
+    """Where the last sentence ends if a pause of ~0.8 s follows it (else None); -1 if there is no speech at all."""
+    import numpy as np
+    frame = rate // 10
+    n = len(audio) // frame
+    if n < 10:
+        return None
+    rms = np.sqrt((audio[:n * frame].reshape(n, frame) ** 2).mean(axis=1))
+    speech = rms > max(0.006, 0.1 * np.percentile(rms, 95))   # 20 dB under the voice, and above a quiet room
+    if not speech.any():
+        return -1
+    last = int(np.nonzero(speech)[0][-1])
+    return (last + 3) * frame if n - 1 - last >= 8 else None
+
+
+def _live(pcm, lang):
+    """Dictation: every ~0.5 s, the text of what has been said since the last pause ({"preview"}); at each pause,
+    that sentence for good ({"text"}). When stdin closes, the rest, and it ends."""
+    import numpy as np
+    from mlx_audio.stt import load
+    model = load(MODEL)
+    stop = threading.Event()
+    threading.Thread(target=lambda: (sys.stdin.read(), stop.set()), daemon=True).start()
+    done, shown = 0, None   # samples already turned into sentences; the preview last sent
+
+    def text(audio):
+        if len(audio) < 4000:   # under a quarter of a second
+            return ""
+        return model.generate(audio, language=None if lang == "auto" else lang, transcript_mode="clean",
+                              sample_rate=16000).text.strip()
+
+    def say(**msg):
+        print(json.dumps(msg, ensure_ascii=False), flush=True)
+    while True:
+        last = stop.is_set()
+        audio = np.fromfile(pcm, dtype="<i2", offset=done * 2).astype(np.float32) / 32768 if Path(pcm).exists() \
+            else np.zeros(0, np.float32)
+        if last:
+            say(text=text(audio) if _speech_end(audio) != -1 else "")
+            return
+        cut = _speech_end(audio)
+        if cut == -1:   # only silence so far: forget it, keeping a little
+            done += max(0, len(audio) - 4800)
+        elif cut or len(audio) > 20 * 16000:   # a pause, or a long run without one
+            cut = cut or len(audio)
+            say(text=text(audio[:cut]), preview="")
+            done += cut
+            shown = ""
+            continue
+        else:
+            preview = text(audio)
+            if preview != shown:
+                say(preview=preview)
+                shown = preview
+        stop.wait(0.5)
+
+
 def with_marks(result, clock):
     """Text with a [mm:ss] mark at each segment (the model cuts long audio in ~35 s pieces)."""
     parts = [f"[{clock(s.get('start') or 0)}] {s['text'].strip()}" for s in result.get("segments") or []
@@ -72,4 +220,4 @@ def _main():
 
 
 if __name__ == "__main__":
-    _main()
+    _live(sys.argv[2], sys.argv[3]) if sys.argv[1] == "live" else _main()

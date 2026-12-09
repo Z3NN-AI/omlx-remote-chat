@@ -33,7 +33,8 @@ Ejecuta tus modelos en un Mac mini / Mac Studio con oMLX y úsalos desde el port
 - **Vídeos y audio**: con Web activado, descarga un vídeo (YouTube y casi cualquier web) en MP4 o solo su audio en MP3, o saca su transcripción con marcas de tiempo para quedarte con los puntos clave. Con Carpeta activado, transcribe notas de voz, reuniones o vídeos de tu carpeta en este Mac con Cohere Transcribe 2.0 (Apple silicon; el modelo, ~1,6 GB, se descarga la primera vez).
 - **Modelos de decisión**: con un modelo de decisión en oMLX (como d1-2B de Liquid), el modelo puede hacer preguntas de sí/no, de elegir una opción o de escala sobre cientos de textos, imágenes o páginas de PDF en segundos; por ejemplo, en qué páginas de un informe anual está el estado de flujos de efectivo. Tienen su propio apartado en el selector de modelos.
 - **Funciones**: un botón en la barra lateral muestra todo lo anterior con los interruptores que necesita cada cosa y un ejemplo para probar.
-- **Escuchar las respuestas**: un botón de altavoz lee la respuesta en voz alta con una voz local (Qwen3-TTS en este Mac).
+- **Dictar**: un botón de micrófono junto a Enviar convierte lo que dices en texto en este Mac (Cohere Transcribe 2.0; necesita ffmpeg).
+- **Escuchar las respuestas**: un botón de altavoz lee la respuesta en voz alta con una voz de este Mac: las voces del propio Mac (instantáneas), Kokoro (rápida) o Qwen3-TTS (una voz propia, más lenta).
 - **Modelos que ven el navegador**: un modelo local con visión puede mirar la página del navegador lateral (gráficos, paneles), no solo leer su texto.
 - **No se pierde el trabajo si se va la luz**: una respuesta cortada se puede continuar, una tarea cortada espera en la barra de pendientes y una traducción sigue desde el último trozo terminado.
 - **Gestión de modelos**: cargar y liberar modelos, ver la memoria, y buscar y descargar modelos MLX de Hugging Face en el servidor.

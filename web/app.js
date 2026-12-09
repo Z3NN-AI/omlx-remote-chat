@@ -1060,7 +1060,7 @@ async function pollSpeech() {
   try { st = await local(`/tts/${id}`); } catch { return stopSpeech(); }
   if (id !== SPEECH.id) return;
   if (st.error) { toast(st.error, 'err'); return stopSpeech(); }
-  if (!SPEECH.audio && SPEECH.next < st.ready) {   // play the next piece that is ready
+  if (!SPEECH.audio && SPEECH.next < st.ready && (SPEECH.next || st.start)) {   // play the next piece that is ready (the first one once the rest can be made in time)
     const r = await fetch(`/local/tts/${id}/${SPEECH.next}`);
     if (id !== SPEECH.id) return;
     if (r.ok) {
@@ -1712,17 +1712,28 @@ function openSettings() {
   icons();
 }
 
-// ---------- voice picker: listen to candidate voices and keep one ----------
+// ---------- voice picker: the engine (Mac, Kokoro, Qwen3-TTS) and its voice; for Qwen3-TTS, candidate voices to keep one ----------
 const VOICE = { data: null, timer: null, audio: null, playing: null };
 
 async function openVoices() {
   openModal('voices', t('voice.title'), true);
   $('#modalBody').innerHTML = `<div class="settings-grid">
+    <label class="blk">${t('voice.engine')}<select id="voiceEngine" class="field"></select><small id="voiceEngineHint"></small></label>
+    <div id="voiceQuick" class="toolbar" style="margin:0"><select id="voicePick" class="field"></select>
+      <button id="voiceTry" class="btn"></button></div>
+    <div id="voiceQwen" class="settings-grid">
     <label class="blk">${t('voice.description')}
       <textarea id="voiceDesc" class="field" rows="3"></textarea><small>${t('voice.descriptionHint')}</small></label>
     <div class="toolbar" style="margin:0"><button id="voiceMake" class="btn btn-accent">${icon('sparkles')} ${t('voice.make')}</button>
       <span id="voiceBusy" class="muted-txt"></span></div>
-    <div id="voiceList"></div></div>`;
+    <div id="voiceList"></div></div></div>`;
+  $('#voiceEngine').onchange = async () => {
+    await local('/tts/engine', { engine: $('#voiceEngine').value }).catch(e => toast(e.message, 'err'));
+    loadVoices(true);
+  };
+  $('#voicePick').onchange = () => local('/tts/engine', { engine: $('#voiceEngine').value, voice: $('#voicePick').value })
+    .then(() => toast(t('voice.chosen'), 'ok')).catch(e => toast(e.message, 'err'));
+  $('#voiceTry').onclick = () => playVoice('try');
   $('#voiceMake').onclick = async () => {
     await local('/tts/voices', { description: $('#voiceDesc').value, n: 4 }).catch(e => toast(e.message, 'err'));
     loadVoices();
@@ -1741,9 +1752,18 @@ async function openVoices() {
 
 async function loadVoices(first) {
   if (S.modal !== 'voices') return;
-  const d = VOICE.data = await local('/tts/voices').catch(() => null);
+  const d = VOICE.data = await local(`/tts/voices?lang=${document.documentElement.lang}`).catch(() => null);
   if (!d) return;
-  if (first) $('#voiceDesc').value = d.description;
+  if (first) {
+    $('#voiceDesc').value = d.description;
+    $('#voiceEngine').innerHTML = d.engines.map(e => `<option value="${e}" ${e === d.engine ? 'selected' : ''}>${t('voice.engine.' + e)}</option>`).join('');
+    $('#voicePick').innerHTML = (d.options[d.engine] || []).map(v => `<option ${v === d.picked[d.engine] ? 'selected' : ''}>${esc(v)}</option>`).join('');
+    $('#voiceEngineHint').textContent = t('voice.engineHint.' + d.engine);
+  }
+  $('#voiceQuick').style.display = d.engine === 'qwen' ? 'none' : '';
+  $('#voiceQwen').style.display = d.engine === 'qwen' ? '' : 'none';
+  $('#voiceTry').innerHTML = VOICE.playing !== 'try' ? `${icon('play')} ${t('voice.play')}`
+    : VOICE.audio ? `${icon('square')} ${t('msg.stopListening')}` : `${icon('loader-2', 'spin')} ${t('voice.trying')}`;
   $('#voiceMake').disabled = d.making;
   $('#voiceBusy').innerHTML = d.making ? `${icon('loader-2', 'spin')} ${t('voice.making')}` : d.error ? esc(d.error) : '';
   $('#voiceList').innerHTML = d.candidates.length ? d.candidates.slice().reverse().map(n => `<div class="job"><div class="job-head">
@@ -1762,8 +1782,11 @@ async function playVoice(n) {
   if (VOICE.audio) { VOICE.audio.pause(); VOICE.audio = null; }
   VOICE.playing = null;
   if (!again) {
-    const r = await fetch(`/local/tts/voices/${n}`);
-    if (r.ok) {
+    if (n === 'try') { VOICE.playing = n; loadVoices(); }
+    const r = await fetch(n === 'try' ? `/local/tts/sample?lang=${document.documentElement.lang}` : `/local/tts/voices/${n}`);
+    VOICE.playing = null;
+    if (!r.ok) toast(errMessage(await r.text(), r.status), 'err');
+    else {
       const url = URL.createObjectURL(await r.blob());
       VOICE.audio = new Audio(url); VOICE.playing = n;
       VOICE.audio.onended = () => { URL.revokeObjectURL(url); VOICE.audio = null; VOICE.playing = null; loadVoices(); };
@@ -2043,6 +2066,44 @@ function renderTrMini() {
 }
 
 // ---------- events ----------
+// ---------- dictation: press the microphone, speak (the text appears as you speak), press again; Cohere Transcribe 2.0 on this Mac ----------
+const MIC = { on: false, busy: false, base: '', timer: null };
+
+function micText(text) {   // what was in the box before, then what is being said
+  const i = $('#input');
+  i.value = MIC.base + (MIC.base && text ? ' ' : '') + text;
+  autosize(); i.scrollTop = i.scrollHeight;
+}
+
+async function micPoll() {
+  if (!MIC.on) return;
+  const st = await local('/mic').catch(() => null);
+  if (!MIC.on) return;
+  if (st?.text) micText(st.text);
+  MIC.timer = setTimeout(micPoll, 400);
+}
+
+async function dictate() {
+  const b = $('#micBtn'), i = $('#input');
+  if (MIC.busy) return;
+  if (!MIC.on) {
+    try { await local('/mic/start', { lang: document.documentElement.lang }); } catch (e) { return toast(e.message, 'err'); }
+    MIC.on = true; MIC.base = i.value.trimEnd(); i.readOnly = true;
+    b.classList.add('rec'); b.title = t('composer.micStop');
+    micPoll();
+    return;
+  }
+  MIC.on = false; MIC.busy = true; clearTimeout(MIC.timer); b.classList.remove('rec');
+  b.innerHTML = icon('loader-2', 'spin'); icons();
+  try {
+    const { text } = await local('/mic/stop', {});
+    micText(text);
+    if (!text) toast(t('composer.micEmpty'));
+  } catch (e) { toast(e.message, 'err'); }
+  MIC.busy = false; i.readOnly = false; i.focus();
+  b.innerHTML = icon('mic'); b.title = t('composer.mic'); icons();
+}
+
 function autosize() {
   const el = $('#input');
   el.style.height = 'auto';
@@ -2065,6 +2126,8 @@ function bind() {
     if (files.length) { e.preventDefault(); addFiles(files); }
   });
   $('#sendBtn').onclick = () => { const r = S.runs[S.currentId]; r ? r.abort.abort() : send(); };
+  $('#micBtn').classList.toggle('hidden', !S.cfg.mic);
+  $('#micBtn').onclick = dictate;
   $('#fileInput').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
   $('#attachRow').onclick = e => {
     const b = e.target.closest('[data-rm]');

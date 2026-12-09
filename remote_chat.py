@@ -134,7 +134,7 @@ def public_config():
         "images": images.available(), "image_tools": images.TOOLS, "quote_tools": quotes.TOOLS,
         "history_tools": quotes.HISTORY_TOOLS, "calc_tools": calc.TOOLS,
         "chart_tools": charts.TOOLS, "show_tools": browser.SHOW_TOOLS, "card_tools": cards.TOOLS,
-        "video_tools": videos.TOOLS, "decision_tools": (decisions.TOOLS + (decisions.PHOTO_TOOLS if photos.available() else [])) if omlx else [], "asr_tools": asr.TOOLS if asr.available() else [], "tts": tts.available(),
+        "video_tools": videos.TOOLS, "decision_tools": (decisions.TOOLS + (decisions.PHOTO_TOOLS if photos.available() else [])) if omlx else [], "asr_tools": asr.TOOLS if asr.available() else [], "tts": tts.available(), "mic": asr.mic_available(),
     }
 
 
@@ -334,6 +334,19 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/local/charts/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": charts.run(req.get("root"), req.get("args") or {})})
+        if path == "/local/mic":   # dictation: the text so far
+            return self.send_json(asr.mic_state())
+        if path.startswith("/local/mic/") and method == "POST":
+            try:
+                if path == "/local/mic/start":
+                    asr.mic_start(self.json_body().get("lang"))
+                elif path == "/local/mic/stop":
+                    return self.send_json({"text": asr.mic_stop()})
+                else:
+                    asr.mic_cancel()
+            except (RuntimeError, subprocess.TimeoutExpired) as e:
+                return self.send_json({"error": {"message": str(e)}}, 500)
+            return self.send_json({"ok": True})
         if path.startswith("/local/tts"):   # reading answers aloud
             parts = path.strip("/").split("/")   # local, tts, [stop | voices | id], [piece | n], [choose]
             if parts[2:3] == ["voices"]:   # the voice picker
@@ -352,7 +365,25 @@ class Handler(BaseHTTPRequestHandler):
                     self.end_headers()
                     self.wfile.write(data)
                     return None
-                return self.send_json(tts.voices())
+                return self.send_json(tts.voices(q.get("lang")))
+            if method == "POST" and parts[2:] == ["engine"]:
+                req = self.json_body()
+                try:
+                    tts.set_engine(req.get("engine"), req.get("voice"))
+                except ValueError as e:
+                    return self.send_json({"error": {"message": str(e)}}, 400)
+                return self.send_json({"ok": True})
+            if parts[2:] == ["sample"]:
+                try:
+                    data = tts.sample(q.get("lang"))
+                except (RuntimeError, subprocess.TimeoutExpired) as e:
+                    return self.send_json({"error": {"message": str(e)}}, 500)
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return None
             if method == "POST" and len(parts) == 2:
                 req = self.json_body()
                 try:

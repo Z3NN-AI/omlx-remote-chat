@@ -9,3 +9,9 @@ yfinance>=1.0
 matplotlib>=3.8
 yt-dlp>=2025.1
 mlx-audio>=0.6.10; platform_machine == "arm64"
+# Kokoro voices: text to phonemes (espeak-ng for Spanish and others, spaCy for English)
+misaki>=0.9.4; platform_machine == "arm64"
+phonemizer-fork>=3.3; platform_machine == "arm64"
+espeakng-loader>=0.2.4; platform_machine == "arm64"
+num2words>=0.5; platform_machine == "arm64"
+spacy>=3.8; platform_machine == "arm64"
