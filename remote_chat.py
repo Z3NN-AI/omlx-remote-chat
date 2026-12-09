@@ -35,6 +35,8 @@ import asr
 import browser
 import calc
 import decisions
+import audiobooks
+import notebooks
 import photos
 import cards
 import charts
@@ -43,6 +45,7 @@ import providers
 import quotes
 import skills
 import translator
+import telegram
 import tts
 import videos
 import workspace
@@ -133,8 +136,10 @@ def public_config():
         "file_tools": workspace.TOOLS, "skill_tools": skills.TOOLS, "languages": languages(),
         "images": images.available(), "image_tools": images.TOOLS, "quote_tools": quotes.TOOLS,
         "history_tools": quotes.HISTORY_TOOLS, "calc_tools": calc.TOOLS,
-        "chart_tools": charts.TOOLS, "show_tools": browser.SHOW_TOOLS, "card_tools": cards.TOOLS,
+        "chart_tools": charts.TOOLS, "show_tools": browser.SHOW_TOOLS, "card_tools": cards.TOOLS, "notebook_tools": notebooks.TOOLS,
         "video_tools": videos.TOOLS, "decision_tools": (decisions.TOOLS + (decisions.PHOTO_TOOLS if photos.available() else [])) if omlx else [], "asr_tools": asr.TOOLS if asr.available() else [], "tts": tts.available(), "mic": asr.mic_available(),
+        "telegram": {"has_token": bool(cfg.get("telegram_token")), "users": cfg.get("telegram_users") or [],
+                     "groups": bool(cfg.get("telegram_groups"))},
     }
 
 
@@ -260,6 +265,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def send_audio(self, data, kind):
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def route(self, method):
         url = urlsplit(self.path)
         path, q = url.path, {k: v[0] for k, v in parse_qs(url.query).items()}
@@ -273,7 +285,7 @@ class Handler(BaseHTTPRequestHandler):
             if method == "POST":
                 new = self.json_body()
                 merged = {**cfg, **{k: v for k, v in new.items() if v is not None}}
-                for secret in ("api_key", "ssh_password"):  # empty = keep the saved one; "-" = remove it
+                for secret in ("api_key", "ssh_password", "telegram_token"):  # empty = keep the saved one; "-" = remove it
                     if new.get(secret) == "":
                         merged[secret] = cfg.get(secret)
                     elif new.get(secret) == "-":
@@ -286,6 +298,8 @@ class Handler(BaseHTTPRequestHandler):
                 merged["providers"] = {p: k for p, k in keys.items() if k}
                 with _lock:
                     save_config(merged)
+                if "telegram_token" in new or "telegram_users" in new or "telegram_groups" in new:
+                    telegram.configure(cfg.get("telegram_token"), cfg.get("telegram_users"), cfg.get("telegram_groups"))
             return self.send_json(public_config())
         if path == "/local/test" and method == "POST":
             req = self.json_body()
@@ -331,9 +345,65 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/local/cards/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": cards.run(req.get("root"), req.get("args") or {}, req.get("lang") or "en")})
+        if path.startswith("/local/notebooks"):   # notebooks of sources (NotebookLM-style)
+            req = self.json_body() if method == "POST" else q
+            root, lang = req.get("root"), req.get("lang") or "en"
+            notebooks.prefer(req.get("model"))
+            try:
+                if path == "/local/notebooks/run" and method == "POST":
+                    return self.send_json({"result": notebooks.run(root, lang, req.get("name"), req.get("args") or {})})
+                if path == "/local/notebooks/create" and method == "POST":
+                    return self.send_json({"name": notebooks.create(root, lang, req.get("name"))})
+                if path == "/local/notebooks/upload" and method == "POST":
+                    return self.send_json({"name": notebooks.upload(root, lang, req.get("name"), req.get("filename"),
+                                                                    req.get("data"))})
+                if path == "/local/notebooks/index" and method == "POST":
+                    notebooks.index(notebooks._notebook(root, lang, req.get("name")), lang)
+                    return self.send_json({"ok": True})
+                if path == "/local/notebooks/voices":
+                    return self.send_json({"voices": audiobooks.voices(lang)})
+                if path == "/local/notebooks/voice" and method == "POST":
+                    nb = notebooks._notebook(root, lang, req.get("name"))
+                    return self.send_json({"voice": notebooks.voice(nb, str(req.get("voice") or ""))})
+                if path == "/local/notebooks/book" and method == "POST":   # a whole source read aloud
+                    notebooks.audiobook(root, lang, req.get("name"), req.get("source"), req.get("voice"),
+                                        stop=bool(req.get("stop")))
+                    return self.send_json({"ok": True})
+                if path == "/local/notebooks/sample" and method == "POST":   # a voice, to try it
+                    return self.send_audio(audiobooks.sample(str(req.get("voice") or ""), lang), "audio/wav")
+                if path == "/local/notebooks/audio":   # an audio overview, for the player
+                    f = notebooks._notebook(root, lang, req.get("name")) / Path(req.get("file") or "").name
+                    if f.suffix not in (".m4a", ".wav") or not f.is_file():
+                        return self.send_json({"error": {"message": "no such audio"}}, 404)
+                    if req.get("open"):   # a long audiobook: in the Mac's player (QuickTime, Books…), with its chapters
+                        subprocess.run(["open", str(f)])
+                        return self.send_json({"ok": True})
+                    return self.send_audio(f.read_bytes(), "audio/mp4" if f.suffix == ".m4a" else "audio/wav")
+                return self.send_json({"notebooks": notebooks.listing(root, lang)})
+            except (ValueError, RuntimeError, OSError) as e:
+                return self.send_json({"error": {"message": str(e)}}, 400)
         if path == "/local/charts/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": charts.run(req.get("root"), req.get("args") or {})})
+        if path.startswith("/local/telegram"):   # the Telegram bot
+            if path == "/local/telegram":
+                return self.send_json(telegram.status())
+            if path == "/local/telegram/inbox":
+                return self.send_json({"messages": telegram.inbox()})
+            if method == "POST":
+                req = self.json_body()
+                try:
+                    if path == "/local/telegram/send":
+                        root = Path(req.get("root") or workspace.DEFAULT_ROOT).expanduser().resolve()
+                        photos = [p for p in req.get("photos") or []
+                                  if Path(p).suffix.lower() in (".png", ".jpg", ".jpeg") and Path(p).is_file()]
+                        docs = [d for d in (workspace._safe(root, r) for r in req.get("docs") or []) if d.is_file()]
+                        telegram.send(req.get("chat"), req.get("text") or "", photos, docs)
+                    elif path == "/local/telegram/notify":
+                        telegram.notify(req.get("text") or "")
+                except (RuntimeError, ValueError, OSError, httpx.HTTPError) as e:
+                    return self.send_json({"error": {"message": str(e)}}, 500)
+                return self.send_json({"ok": True})
         if path == "/local/mic":   # dictation: the text so far
             return self.send_json(asr.mic_state())
         if path.startswith("/local/mic/") and method == "POST":
@@ -641,6 +711,9 @@ def main():
     decisions.setup(DATA, lambda: omlx, notify)   # background decide jobs (resumable)
     translator.setup(DATA, lambda: omlx)          # translations that were cut can resume
     tts.setup(DATA)                               # the chosen voice for reading answers aloud
+    notebooks.setup(lambda: omlx)                 # notebooks read Word files and embed on the oMLX server
+    audiobooks.setup(lambda: omlx)                # Qwen3-TTS and Kokoro voices run on the oMLX server
+    telegram.configure(cfg.get("telegram_token"), cfg.get("telegram_users"), cfg.get("telegram_groups"))   # the bot
     global PORT
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
@@ -657,9 +730,17 @@ def main():
             return
     import webview
     dock_identity()
-    webview.create_window(APP_NAME, url, width=1280, height=860, min_size=(820, 560), background_color="#0f1115",
-                          text_select=True)   # let the user select and copy text with the mouse
+    window = webview.create_window(APP_NAME, url, width=1280, height=860, min_size=(820, 560),
+                                   background_color="#0f1115", text_select=True)   # text can be selected and copied
+    window.events.closing += _quiet_mupdf
     webview.start()
+
+
+def _quiet_mupdf():
+    """MuPDF keeps repeated warnings to print them when it is torn down; on quitting that happens after Python
+    has gone and the app crashes ("Python quit unexpectedly"). Print them now, while Python is alive."""
+    if "pymupdf" in sys.modules:
+        sys.modules["pymupdf"].mupdf.fz_flush_warnings()
 
 
 if __name__ == "__main__":

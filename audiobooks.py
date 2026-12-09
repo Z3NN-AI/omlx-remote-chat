@@ -1,0 +1,296 @@
+"""Audiobooks: a whole source of a notebook read aloud, in one audio file with chapters.
+
+The voice is chosen per notebook. Qwen3-TTS (one of the app's designed voices, cloned) and Kokoro run on the oMLX
+server, which is much faster than this Mac; the Mac's own voices run here. The work is kept on disk piece by piece:
+if the app is closed or it is stopped, it goes on from where it was.
+"""
+import base64
+import io
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import wave
+from pathlib import Path
+
+import tts
+
+PIECE = 400             # characters per request (sentences are never cut)
+PAUSE = {"piece": 0.25, "passage": 0.6, "chapter": 1.5}   # seconds of silence between them
+_client_fn = None
+_jobs = {}              # "<notebook>/<source>" -> {state, done, total, error, voice, started}
+_lock = threading.Lock()   # one book at a time: the server reads one voice after another anyway
+
+
+def setup(client_fn):
+    global _client_fn
+    _client_fn = client_fn
+
+
+# ---------- voices ----------
+def _server_models(client):
+    """{'qwen': id, 'kokoro': id} of the voice models on the oMLX server (the bigger Qwen3-TTS Base first)."""
+    if not client:
+        return {}
+    try:
+        models = [m for m in client.get("/v1/models/status", timeout=15).json().get("models", [])
+                  if m.get("engine_type") == "audio_tts"]
+    except Exception:
+        return {}
+    out = {}
+    for m in sorted(models, key=lambda m: -(m.get("estimated_size") or 0)):
+        kind = f"{m.get('config_model_type') or ''} {m['id']}".lower()   # oMLX does not always know the type
+        if ("qwen3_tts" in kind or "qwen3-tts" in kind) and "base" in kind:
+            out.setdefault("qwen", m["id"])
+        elif "kokoro" in kind:
+            out.setdefault("kokoro", m["id"])
+    return out
+
+
+def voices(lang):
+    """[{id, label}] of the voices a book can be read with."""
+    lang = (lang or "")[:2]
+    client = _client_fn() if _client_fn else None
+    server = _server_models(client)
+    out = []
+    if "qwen" in server and tts.VOICES:
+        if (tts.VOICES / "voice.wav").exists():
+            out.append({"id": "qwen:chosen", "label": "qwen.chosen"})
+        nums = sorted(int(f.stem) for f in (tts.VOICES / "candidates").glob("*.wav") if f.stem.isdigit())
+        out += [{"id": f"qwen:{n}", "label": "qwen.n", "n": n} for n in nums]
+    if "kokoro" in server:
+        out += [{"id": f"kokoro:{v}", "label": "kokoro", "name": v}
+                for v in tts.KOKORO_VOICES.get(lang) or tts.KOKORO_VOICES["en"]]
+    out += [{"id": f"system:{v}", "label": "system", "name": v} for v in tts._options("system", lang)[:6]]
+    return out
+
+
+def _speak(client, voice, text, lang):
+    """One piece of text -> (sample rate, 16-bit mono frames)."""
+    engine, name = voice.split(":", 1)
+    if engine == "system":
+        with tempfile.TemporaryDirectory() as d:
+            tts._say(text, name, Path(d) / "a.wav")
+            return _frames((Path(d) / "a.wav").read_bytes())
+    model = _server_models(client).get(engine)
+    if not model:
+        raise RuntimeError(f"the voice model ({engine}) is not on the oMLX server")
+    body = {"model": model, "input": text, "response_format": "wav"}
+    if engine == "qwen":
+        ref = tts.VOICES / ("voice.wav" if name == "chosen" else f"candidates/{name}.wav")
+        if not ref.exists():
+            raise RuntimeError("that voice no longer exists: choose another one")
+        body.update(ref_audio=base64.b64encode(ref.read_bytes()).decode(), ref_text=tts.SAMPLE,
+                    language=tts.LANGUAGES.get((lang or "")[:2], "auto"))
+    else:
+        body.update(voice=name, language=name[:1])
+    for attempt in range(3):   # the server may be loading the model or busy
+        r = client.post("/v1/audio/speech", json=body, timeout=600)
+        if r.status_code == 200:
+            return _frames(r.content)
+        if attempt == 2 or r.status_code < 500:
+            raise RuntimeError(f"the voice server answered {r.status_code}: {r.text[:200]}")
+        time.sleep(5)
+
+
+def _frames(data):
+    with wave.open(io.BytesIO(data)) as w:
+        if w.getsampwidth() != 2 or w.getnchannels() != 1:
+            raise RuntimeError("unexpected audio format from the voice")
+        return w.getframerate(), w.readframes(w.getnframes())
+
+
+def sample(voice, lang, text=""):
+    """A few seconds in a voice, to try it (WAV bytes)."""
+    text = text or (tts.SAMPLE if (lang or "es")[:2] == "es" else tts.SAMPLE_EN)
+    rate, frames = _speak(_client_fn() if _client_fn else None, voice, text, lang)
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(rate)
+        w.writeframes(frames)
+    return out.getvalue()
+
+
+# ---------- the text of a book, in pieces ----------
+def _pieces(text):
+    """A text -> pieces of up to PIECE characters, cut between sentences (or, in a very long one, at a comma)."""
+    out = []
+    for para in (x.strip() for x in tts.clean(text).split("\n") if x.strip()):
+        cur = ""
+        for s in re.split(r"(?<=[.!?…:;])\s+", para):
+            while len(s) > PIECE:
+                cut = max(s.rfind(", ", 0, PIECE), s.rfind(" ", 0, PIECE)) + 1 or PIECE
+                if cur:
+                    out.append(cur)
+                    cur = ""
+                out.append(s[:cut].strip())
+                s = s[cut:].strip()
+            if cur and len(cur) + len(s) > PIECE:
+                out.append(cur)
+                cur = ""
+            cur = f"{cur} {s}".strip()
+        if cur:
+            out.append(cur)
+    return [x for x in out if re.search(r"\w{2}", x)]   # not bare symbols (e.g. an image's placeholder)
+
+
+def _book(nb, meta_entry):
+    """[(text, pause before it, chapter title or None)]: a longer pause between passages, and a chapter where the
+    heading changes."""
+    with open(nb / ".index" / f"{meta_entry['key']}.jsonl") as f:
+        passages = [json.loads(x) for x in f if x.strip()]
+    out, head = [], None
+    for p in passages:
+        new = bool(re.search(r"[^\W\d_]{3}", p.get("head") or "")) and p["head"] != head   # "2." is no chapter
+        head = p.get("head") or head
+        for i, text in enumerate(_pieces(p["text"])):
+            first = PAUSE["chapter"] if new else PAUSE["passage"]
+            out.append((text, first if i == 0 else PAUSE["piece"], head if new and i == 0 else None))
+    return out
+
+
+# ---------- the job ----------
+def _paths(nb, key):
+    return nb / ".index" / f"audiobook-{key}.json", nb / ".index" / f"audiobook-{key}.pcm"
+
+
+def status(nb, name, key):
+    """For the window: running, waiting, paused (with its progress) or None."""
+    job = _jobs.get(f"{nb}/{name}")
+    if job and job["state"] in ("running", "waiting"):
+        return {k: job[k] for k in ("state", "done", "total", "voice", "error", "eta")}
+    st, _ = _paths(nb, key)
+    try:
+        d = json.loads(st.read_text())
+        return {"state": "paused", "done": d["done"], "total": d["total"], "voice": d["voice"],
+                "error": (job or {}).get("error"), "eta": None}
+    except (OSError, ValueError, KeyError):
+        return {"state": "failed", "error": job["error"]} if job and job.get("error") else None
+
+
+def start(nb, name, meta_entry, voice, lang):
+    k = f"{nb}/{name}"
+    if k in _jobs and _jobs[k]["state"] in ("running", "waiting"):
+        return
+    job = _jobs[k] = {"state": "waiting", "done": 0, "total": 0, "voice": voice, "error": None, "eta": None,
+                      "stop": False}
+    threading.Thread(target=_run, args=(nb, name, meta_entry, voice, lang, job), daemon=True).start()
+
+
+def stop(nb, name):
+    job = _jobs.get(f"{nb}/{name}")
+    if job:
+        job["stop"] = True
+
+
+def _run(nb, name, meta_entry, voice, lang, job):
+    with _lock:
+        if job["stop"]:
+            job["state"] = "stopped"
+            return
+        job["state"] = "running"
+        try:
+            _work(nb, name, meta_entry, voice, lang, job)
+            job["state"] = "done" if not job["stop"] else "stopped"
+        except Exception as e:   # noqa: BLE001 - shown in the window; the work so far is kept
+            job["state"], job["error"] = "failed", str(e)[:300]
+
+
+def _work(nb, name, meta_entry, voice, lang, job):
+    client = _client_fn() if _client_fn else None
+    pieces = _book(nb, meta_entry)
+    st_path, pcm_path = _paths(nb, meta_entry["key"])
+    try:
+        st = json.loads(st_path.read_text())
+    except (OSError, ValueError):
+        st = {}
+    if st.get("voice") != voice or st.get("total") != len(pieces):   # another voice, or the source changed
+        st = {"voice": voice, "total": len(pieces), "done": 0, "bytes": 0, "rate": None, "chapters": []}
+    with open(pcm_path, "ab") as pcm:
+        pcm.truncate(st["bytes"])   # drop what was written after the last saved piece
+    job.update(total=len(pieces), done=st["done"])
+    began, first = time.time(), st["done"]
+    with open(pcm_path, "ab") as pcm:
+        for i in range(st["done"], len(pieces)):
+            if job["stop"]:
+                return
+            text, pause, chapter = pieces[i]
+            rate, frames = _speak(client, voice, text, lang)
+            if st["rate"] and rate != st["rate"]:
+                raise RuntimeError("the voice changed its sample rate halfway")
+            st["rate"] = rate
+            if chapter or i == 0:
+                st["chapters"].append([st["bytes"] // 2 / rate * 1000 if i else 0, chapter or name])
+            silence = b"\0\0" * int(rate * pause) if i else b""
+            pcm.write(silence + frames)
+            pcm.flush()
+            st["bytes"] += len(silence) + len(frames)
+            st["done"] = job["done"] = i + 1
+            tmp = st_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(st, ensure_ascii=False))
+            tmp.replace(st_path)
+            per = (time.time() - began) / (i + 1 - first)
+            job["eta"] = int(per * (len(pieces) - i - 1))
+    out = nb / f"{Path(name).stem} (audiolibro).m4a"
+    _encode(pcm_path, st, out, Path(name).stem)
+    pcm_path.unlink(missing_ok=True)
+    st_path.unlink(missing_ok=True)
+    job["file"] = out.name
+
+
+def _ffmpeg():
+    return next((str(Path(d) / "ffmpeg") for d in ("/opt/homebrew/bin", "/usr/local/bin")
+                 if (Path(d) / "ffmpeg").exists()), shutil.which("ffmpeg"))
+
+
+def _encode(pcm_path, st, out, title):
+    """The raw audio -> an .m4a with its chapters (Apple Books, QuickTime and most players show them)."""
+    ffmpeg = _ffmpeg()
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg is needed to make the audio file (brew install ffmpeg)")
+    total = st["bytes"] // 2 / st["rate"] * 1000
+    chapters = [c for c in st["chapters"] if c[0] < total]
+    meta = [";FFMETADATA1", f"title={_esc(title)}"]
+    for n, (at, ttl) in enumerate(chapters):
+        end = chapters[n + 1][0] if n + 1 < len(chapters) else total
+        meta += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={int(at)}", f"END={int(end)}", f"title={_esc(ttl)}"]
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "meta.txt").write_text("\n".join(meta) + "\n")
+        tmp = out.with_suffix(".part.m4a")
+        r = subprocess.run([ffmpeg, "-loglevel", "error", "-y", "-f", "s16le", "-ar", str(st["rate"]), "-ac", "1",
+                            "-i", str(pcm_path), "-i", str(Path(d) / "meta.txt"), "-map_metadata", "1",
+                            "-map_chapters", "1", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", str(tmp)],
+                           capture_output=True, text=True)
+        if r.returncode:
+            raise RuntimeError(f"ffmpeg: {r.stderr.strip()[-300:]}")
+        tmp.replace(out)
+
+
+def _esc(text):
+    return re.sub(r"([=;#\\\n])", r"\\\1", str(text))[:200]
+
+
+def to_file(text, voice, lang, out):
+    """A short text (an audio overview) read with a voice, as an .m4a (or .wav without ffmpeg)."""
+    client = _client_fn() if _client_fn else None
+    rate, chunks = None, []
+    for i, t in enumerate(_pieces(text)):
+        r, frames = _speak(client, voice, t, lang)
+        rate = rate or r
+        chunks.append((b"\0\0" * int(rate * PAUSE["piece"]) if i else b"") + frames)
+    if not chunks:
+        raise RuntimeError("nothing to read")
+    with tempfile.TemporaryDirectory() as d:
+        pcm = Path(d) / "a.pcm"
+        pcm.write_bytes(b"".join(chunks))
+        if _ffmpeg():
+            _encode(pcm, {"bytes": pcm.stat().st_size, "rate": rate, "chapters": []}, out, out.stem)
+            return out
+        wav = out.with_suffix(".wav")
+        with wave.open(str(wav), "wb") as w:
+            w.setnchannels(1), w.setsampwidth(2), w.setframerate(rate)
+            w.writeframes(pcm.read_bytes())
+        return wav

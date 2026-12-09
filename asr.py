@@ -9,6 +9,7 @@ Run as a script: python asr.py <audio file> <language or auto>  ->  JSON {text, 
                  python asr.py live <growing 16 kHz s16le file> <language or auto>  (dictation; see _live)
 """
 import json
+import os
 import platform
 import shutil
 import subprocess
@@ -54,8 +55,10 @@ def transcribe(path, language=None, timeout=3600):
     lang = (language or "").lower()[:2]
     lang = lang if lang in LANGUAGES else "auto"
     with _lock:
+        env = dict(os.environ)   # an app opened from the Finder has a short PATH: mlx-audio needs ffmpeg
+        env["PATH"] = ":".join([env.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin"])
         r = subprocess.run([sys.executable, str(Path(__file__).resolve()), str(path), lang],
-                           capture_output=True, text=True, timeout=timeout)
+                           capture_output=True, text=True, timeout=timeout, env=env)
     if r.returncode != 0:
         lines = [x for x in (r.stderr or "").strip().splitlines() if x.strip()]
         raise RuntimeError(lines[-1] if lines else "the transcription failed")

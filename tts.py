@@ -145,6 +145,27 @@ def sample(lang):
         return f.read_bytes()
 
 
+def to_file(text, lang, out):
+    """A whole text read with the voice in use, in one WAV file (audio overviews of notebooks)."""
+    import wave
+    with tempfile.TemporaryDirectory(prefix="omlx-tts-") as d:
+        engine, voice, language = _args(lang)
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve()), "speak", d, language, engine, voice],
+                           input=text, capture_output=True, text=True, timeout=7200)
+        parts = sorted(Path(d).glob("*.wav"))
+        if not parts:
+            lines = [x for x in r.stderr.strip().splitlines() if x.strip()]
+            raise RuntimeError(lines[-1] if lines else "the voice failed")
+        with wave.open(str(parts[0])) as w:
+            params = w.getparams()
+        with wave.open(str(out), "wb") as o:
+            o.setparams(params)
+            for p in parts:
+                with wave.open(str(p)) as w:
+                    o.writeframes(w.readframes(w.getnframes()))
+    return Path(out)
+
+
 def make_voices(description, how_many=4):
     """Make new candidate voices in the background (about 10 s each, plus loading the model)."""
     if _making["busy"]:

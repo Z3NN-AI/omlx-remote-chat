@@ -221,6 +221,7 @@ const isBrowserTool = name => toolNames(S.cfg.browser_tools).has(name) || toolNa
   || toolNames(S.cfg.look_tools).has(name);
 const isChartTool = name => toolNames(S.cfg.chart_tools).has(name);
 const isCardTool = name => toolNames(S.cfg.card_tools).has(name);
+const isNotebookTool = name => toolNames(S.cfg.notebook_tools).has(name);
 const isDecisionTool = name => toolNames(S.cfg.decision_tools).has(name);
 // Decision models answer typed questions with probabilities instead of writing. oMLX marks the ones it runs with its own
 // engine; others (d1-omni, d1-3B, converted D3…) are told by their architecture or marked by the user in Models.
@@ -359,8 +360,8 @@ function missingModels(task) {
   return [...new Set(ids)].filter(id => !info(id).cloud && !(S.online && info(id).loaded));
 }
 
-function checkTasks() {
-  const now = Date.now();
+async function checkTasks() {
+  const now = Date.now(), due = [];
   for (const task of S.tasks) {
     if (task.running && !S.runs[task.chatId]) {   // cut while it ran (app closed, Mac off): offer it again
       S.pending[task.id] = task.running;
@@ -370,8 +371,14 @@ function checkTasks() {
     if (!task.enabled || !task.days?.length || S.runs[task.chatId] || S.pending[task.id]) continue;
     const slot = lastSlot(task);
     if (!slot || slot <= (task.lastSlot || task.created || 0)) continue;
-    if (now - slot < ON_TIME && !missingModels(task).length) runTask(task, slot);
+    if (now - slot < ON_TIME) due.push([task, slot]);
     else S.pending[task.id] = slot;
+  }
+  // Which models are loaded now: the list is not refreshed while a conversation runs, and it may have changed.
+  if (due.length) await refreshModels().catch(() => {});
+  for (const [task, slot] of due) {
+    if (missingModels(task).length) S.pending[task.id] = slot;
+    else runTask(task, slot);
   }
   renderTaskBar();
 }
@@ -403,6 +410,8 @@ async function runTask(task, slot = Date.now(), show = false) {
     catch (e) { toast(e.message, 'err'); }
   }
   if (task.notify) local('/notify', { title: task.name, text: answer || last?._error || t('tasks.noAnswer') }).catch(() => {});
+  if (task.notify && S.cfg.telegram?.has_token)
+    local('/telegram/notify', { text: `${task.name}\n\n${answer || last?._error || t('tasks.noAnswer')}` }).catch(() => {});
   delete task.running; save();
 }
 
@@ -581,6 +590,7 @@ function activeTools(prefs = S.prefs) {
     const tools = [DELEGATE_TOOL, ...(S.cfg.calc_tools || [])];
     if (prefs.files) tools.push(...(S.cfg.file_tools || []));
     if (prefs.files && S.cfg.browser) tools.push(...(S.cfg.show_tools || []));   // e.g. to open the final report
+    if (prefs.files) tools.push(...(S.cfg.notebook_tools || []));   // the user's notebooks of sources
     tools.push(...decisionTools(prefs));   // quick and small: no need to delegate
     if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
     return tools;
@@ -593,6 +603,7 @@ function activeTools(prefs = S.prefs) {
   if (prefs.files) tools.push(...(S.cfg.file_tools || []));
   if (prefs.files && S.cfg.images) tools.push(...(S.cfg.image_tools || []));   // saved in the workspace
   if (prefs.files) tools.push(...(S.cfg.chart_tools || []), ...(S.cfg.asr_tools || []));   // charts, transcribing files
+  if (prefs.files) tools.push(...(S.cfg.notebook_tools || []));   // the user's notebooks of sources (NotebookLM-style)
   if (prefs.files && S.cfg.browser) tools.push(...(S.cfg.show_tools || []));   // workspace files in the side browser
   if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
   tools.push(...decisionTools(prefs));   // small decision models on oMLX
@@ -1258,7 +1269,7 @@ function systemPrompt(run) {
   const research = p.research && !run.worker;
   return [p.system, p.coord ? coordNote(p) : '', research ? researchNote(p) : '', run.worker ? WORKER_NOTE : '',
     p.files || research ? WORKSPACE_NOTE : '',
-    p.skills ? skillsNote(run.skills) : '',
+    p.skills ? skillsNote(run.skills) : '', p.telegram ? TG_NOTE : '',
     'Always answer in the language the user writes in.'].filter(Boolean).join('\n\n');
 }
 
@@ -1539,6 +1550,7 @@ async function runTool(tc, run) {
     }   // a scheduled task never loads a model on the server
     else if (isVideoTool(name)) content = (await local('/videos/run', { name, root: run.prefs.workspace, args })).result;
     else if (isCardTool(name)) content = (await local('/cards/run', { root: run.prefs.workspace, args, lang: document.documentElement.lang })).result;
+    else if (isNotebookTool(name)) content = (await local('/notebooks/run', { root: run.prefs.workspace, lang: document.documentElement.lang, model: run.prefs.model, name, args })).result;
     else {
       const route = run.prefs.web ? WEB_ROUTES[name] : null;
       // let the user see the page the model is reading
@@ -1691,10 +1703,19 @@ function openSettings() {
     ${S.cfg.browser ? `<label class="check"><input id="setAutoBrowser" type="checkbox" ${S.prefs.autoBrowser ? 'checked' : ''}> ${t('settings.autoBrowser')}</label>` : ''}
     ${S.cfg.tts ? `<div class="blk" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--muted)">${t('voice.title')}
       <button id="setVoice" class="btn">${icon('volume-2')} ${t('voice.choose')}</button><small>${t('voice.hint')}</small></div>` : ''}
+    <div class="blk" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--muted)">${t('tg.title')}
+      <input id="setTgToken" class="field" type="password" autocomplete="off" placeholder="${t(S.cfg.telegram?.has_token ? 'tg.tokenSaved' : 'tg.tokenPh')}">
+      <input id="setTgUsers" class="field" placeholder="${t('tg.usersPh')}" value="${esc((S.cfg.telegram?.users || []).join(', '))}">
+      <label class="check"><input id="setTgGroups" type="checkbox" ${S.cfg.telegram?.groups ? 'checked' : ''}> ${t('tg.groups')}</label>
+      <small>${t('tg.groupsHint')}</small>
+      <small>${t('tg.hint')}</small><small id="setTgStatus"></small></div>
     <div class="toolbar"><small class="muted-txt">oMLX Remote Chat ${esc(S.cfg.version || '')}</small><span class="spacer"></span><button id="setSave" class="btn btn-accent">${t('common.save')}</button></div>
   </div>`;
   $('#setServer').onclick = openSetup;
   if ($('#setVoice')) $('#setVoice').onclick = openVoices;
+  if (S.cfg.telegram?.has_token) local('/telegram').then(st => {
+    if ($('#setTgStatus')) $('#setTgStatus').textContent = st.error ? `⚠️ ${st.error}` : st.bot ? t('tg.connected', { bot: st.bot }) : '';
+  }).catch(() => {});
   $('#setWsPick').onclick = async () => { const r = await local('/choose-folder', {}); if (r.path) $('#setWs').value = r.path; };
   $('#setWsOpen').onclick = () => local('/open-folder', { path: $('#setWs').value });
   $('#setSave').onclick = async () => {
@@ -1705,6 +1726,10 @@ function openSettings() {
     S.prefs.showThinking = $('#setShowThink').checked;
     if ($('#setAutoBrowser')) S.prefs.autoBrowser = $('#setAutoBrowser').checked;
     S.prefs.worker = $('#setWorker').value || null;
+    const tgToken = $('#setTgToken').value.trim(), tgUsers = $('#setTgUsers').value.split(/[\s,;]+/).filter(Boolean);
+    const tgGroups = $('#setTgGroups').checked;
+    if (tgToken || tgUsers.join() !== (S.cfg.telegram?.users || []).join() || tgGroups !== !!S.cfg.telegram?.groups)
+      S.cfg = await local('/config', { telegram_token: tgToken, telegram_users: tgUsers, telegram_groups: tgGroups });
     const lang = $('#setLang').value;
     if (lang !== S.prefs.lang) { S.prefs.lang = lang; await loadLang(lang); renderAll(); pollHealth(); }
     save(); closeModal(); toast(t('settings.saved'), 'ok');
@@ -1794,6 +1819,179 @@ async function playVoice(n) {
     }
   }
   loadVoices();
+}
+
+// ---------- notebooks: folders of sources the model searches and cites (notebooks.py) ----------
+const NB = { data: [], timer: null, busy: {}, audio: null, voices: [] };
+const NB_ACCEPT = '.pdf,.epub,.mobi,.fb2,.xps,.docx,.pptx,.txt,.md,.markdown,.csv';
+const nbArgs = () => ({ root: S.prefs.workspace, lang: document.documentElement.lang, model: S.prefs.model });
+
+async function openNotebooks() {
+  openModal('notebooks', t('nb.title'));
+  $('#modalBody').innerHTML = `<div class="settings-grid">
+    <small class="muted-txt">${t('nb.hint')}</small>
+    <div class="toolbar" style="margin:0"><input id="nbNew" class="field" placeholder="${t('nb.newPh')}">
+      <button id="nbCreate" class="btn btn-accent">${icon('plus')} ${t('nb.create')}</button></div>
+    <input type="file" id="nbFiles" multiple hidden accept="${NB_ACCEPT}">
+    <div id="nbList"></div></div>`;
+  $('#nbCreate').onclick = async () => {
+    const name = $('#nbNew').value.trim();
+    if (!name) return;
+    try { await local('/notebooks/create', { ...nbArgs(), name }); $('#nbNew').value = ''; } catch (e) { toast(e.message, 'err'); }
+    loadNotebooks();
+  };
+  $('#nbFiles').onchange = async e => {
+    const name = NB.target, files = [...e.target.files];
+    e.target.value = '';
+    NB.busy[name] = t('nb.uploading'); renderNotebooks();
+    for (const f of files) {
+      try { await local('/notebooks/upload', { ...nbArgs(), name, filename: f.name, data: await readFile(f, 'url') }); }
+      catch (err) { toast(`${f.name}: ${err.message}`, 'err'); }
+    }
+    delete NB.busy[name]; loadNotebooks();
+  };
+  $('#nbList').onclick = nbAction;
+  $('#nbList').onchange = async e => {   // the notebook's voice
+    if (!e.target.classList.contains('nb-voice')) return;
+    const name = e.target.closest('[data-nb]').dataset.nb;
+    await local('/notebooks/voice', { ...nbArgs(), name, voice: e.target.value }).catch(err => toast(err.message, 'err'));
+    loadNotebooks();
+  };
+  local(`/notebooks/voices?lang=${document.documentElement.lang}`).then(d => { NB.voices = d.voices; renderNotebooks(); }, () => {});
+  await loadNotebooks(true);
+}
+
+async function loadNotebooks(first) {
+  if (S.modal !== 'notebooks') return;
+  const d = await local(`/notebooks?root=${encodeURIComponent(S.prefs.workspace || '')}&lang=${document.documentElement.lang}&model=${encodeURIComponent(S.prefs.model || '')}`).catch(e => { toast(e.message, 'err'); return null; });
+  if (!d || S.modal !== 'notebooks') return;
+  NB.data = d.notebooks;
+  if (first)   // sources dropped in the folder from the Finder: index them
+    for (const b of NB.data) if (b.sources.some(s => !s.indexed && !s.error) && b.job?.state !== 'indexing')
+      local('/notebooks/index', { ...nbArgs(), name: b.name }).catch(() => {});
+  // while the user is typing or choosing in the list, do not redraw it under their hands
+  if (!$('#nbList')?.contains(document.activeElement) || !/^(INPUT|SELECT)$/.test(document.activeElement.tagName)) renderNotebooks();
+  clearTimeout(NB.timer);
+  const working = b => b.job?.state === 'indexing' || b.sources.some(s => ['running', 'waiting'].includes(s.book?.state));
+  if (first || NB.data.some(working)) NB.timer = setTimeout(loadNotebooks, 2000);
+}
+
+const nbVoiceLabel = v => v.label === 'qwen.chosen' ? t('nb.vChosen') : v.label === 'qwen.n' ? t('nb.vQwen', { n: v.n })
+  : v.label === 'kokoro' ? `${v.name} · Kokoro (${t('nb.vServer')})` : `${v.name} · ${t('nb.vMac')}`;
+const nbTime = s => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min` : `${Math.max(1, Math.round(s / 60))} min`;
+
+function nbBook(s) {   // a source's audiobook: start, progress, stop, continue
+  const k = s.book, pct = k?.total ? Math.floor(100 * k.done / k.total) : 0;
+  if (k && ['running', 'waiting'].includes(k.state))
+    return `<div class="toolbar" style="margin:4px 0 0 18px">${icon('loader-2', 'spin')}
+      <span class="muted-txt">${k.state === 'waiting' ? t('nb.bookWaiting') : t('nb.bookRunning', { pct, left: k.eta ? nbTime(k.eta) : '…' })}</span>
+      <button class="btn btn-small" data-a="bookstop" data-s="${esc(s.name)}">${icon('square')} ${t('nb.bookStop')}</button></div>`;
+  const err = k?.error ? `<span class="muted-txt">⚠️ ${esc(k.error)}</span>` : '';
+  const label = k?.state === 'paused' ? t('nb.bookResume', { pct }) : t('nb.book');
+  return s.indexed ? `<div class="toolbar" style="margin:4px 0 0 18px"><button class="btn btn-small" data-a="book" data-s="${esc(s.name)}">${icon('headphones')} ${label}</button> ${err}</div>` : '';
+}
+
+function renderNotebooks() {
+  const el = $('#nbList');
+  if (!el) return;
+  const open = new Set([...el.querySelectorAll('details[open]')].map(d => d.dataset.k));   // keep what was unfolded
+  const typed = Object.fromEntries([...el.querySelectorAll('[data-nb]')].map(c => [c.dataset.nb, $('.nb-url', c)?.value || '']));
+  el.innerHTML = NB.data.length ? NB.data.map(b => {
+    const job = b.job?.state === 'indexing' ? `${icon('loader-2', 'spin')} ${t('nb.indexing', { done: b.job.done, total: b.job.total, name: b.job.current || '' })}` : '';
+    const busy = NB.busy[b.name] ? `${icon('loader-2', 'spin')} ${esc(NB.busy[b.name])}` : '';
+    return `<div class="job" data-nb="${esc(b.name)}"><div class="job-head">${icon('book-open')}<span class="t">${esc(b.name)}</span>
+        <span class="muted-txt">${t('nb.sources', { n: b.sources.length })}</span></div>
+      ${job || busy ? `<div class="muted-txt" style="font-size:12px">${busy || job}</div>` : ''}
+      <div class="toolbar" style="margin:6px 0">${icon('audio-lines')}
+        <select class="field nb-voice" style="flex:1"><option value="">${t('nb.vApp')}</option>
+          ${NB.voices.map(v => `<option value="${esc(v.id)}" ${v.id === b.voice ? 'selected' : ''}>${esc(nbVoiceLabel(v))}</option>`).join('')}
+          ${b.voice && !NB.voices.some(v => v.id === b.voice) ? `<option value="${esc(b.voice)}" selected>${esc(b.voice)}</option>` : ''}</select>
+        <button class="btn btn-small" data-a="try" ${b.voice ? '' : 'disabled'}>${icon('play')} ${t('nb.vTry')}</button></div>
+      ${b.sources.map(s => `<details data-k="${esc(b.name + '/' + s.name)}" style="font-size:13px" ${open.has(b.name + '/' + s.name) ? 'open' : ''}><summary><span class="dot ${s.indexed ? 'on' : ''}"></span> ${esc(s.name)}
+          <span class="muted-txt">${s.error ? `⚠️ ${esc(s.error)}` : s.indexed ? t('nb.passages', { n: s.passages }) + (s.words ? ' · ' + t('nb.wordsOnly') : '') : t('nb.pending')}</span></summary>
+          <div class="muted-txt" style="white-space:pre-wrap;margin:6px 0 6px 18px">${esc(s.summary || t('nb.noSummary'))}</div></details>
+          ${nbBook(s)}`).join('')}
+      ${b.audio.map(a => /\(audiolibro\)/.test(a)
+        ? `<div class="toolbar" style="margin:4px 0"><button class="btn btn-small" data-a="openaudio" data-f="${esc(a)}" title="${t('nb.openPlayer')}">${icon('headphones')} ${esc(a)}</button></div>`
+        : `<div class="toolbar" style="margin:4px 0"><button class="btn btn-small" data-a="play" data-f="${esc(a)}">${icon(NB.audio?.file === a ? 'square' : 'play')} ${esc(a)}</button></div>`).join('')}
+      <div class="toolbar" style="margin:6px 0 0"><input class="field nb-url" placeholder="${t('nb.urlPh')}" style="flex:1" value="${esc(typed[b.name] || '')}">
+        <button class="btn btn-small" data-a="url">${icon('globe')} ${t('nb.addUrl')}</button></div>
+      <div class="job-actions">
+        <button class="btn btn-small" data-a="files">${icon('file-plus')} ${t('nb.addFiles')}</button>
+        <button class="btn btn-small btn-accent" data-a="ask">${icon('message-circle')} ${t('nb.ask')}</button>
+        <button class="btn btn-small" data-a="audio">${icon('audio-lines')} ${t('nb.audio')}</button>
+        <button class="btn btn-small" data-a="open">${icon('folder-open')} ${t('common.open')}</button>
+        <button class="btn btn-small" data-a="index" title="${t('nb.refreshHint')}">${icon('refresh-cw')}</button></div></div>`;
+  }).join('') : `<div class="empty-list">${t('nb.none')}</div>`;
+  icons();
+}
+
+async function nbAction(e) {
+  const btn = e.target.closest('button[data-a]');
+  if (!btn) return;
+  const card = btn.closest('[data-nb]'), name = card.dataset.nb, b = NB.data.find(x => x.name === name);
+  const act = btn.dataset.a;
+  if (act === 'files') { NB.target = name; $('#nbFiles').click(); return; }
+  if (act === 'open') return local('/open-folder', { path: `${S.prefs.workspace}/${b.path}` });
+  if (act === 'index') { await local('/notebooks/index', { ...nbArgs(), name }).catch(err => toast(err.message, 'err')); return loadNotebooks(); }
+  if (act === 'ask') {
+    closeModal();
+    if (!S.prefs.files) { S.prefs.files = true; save(); renderAll(); }   // the notebook tools come with the workspace
+    const i = $('#input');
+    i.value = t('nb.askPrefix', { name }); autosize(); i.focus();
+    return;
+  }
+  if (act === 'play') return nbPlay(name, btn.dataset.f);
+  if (act === 'openaudio') return fetch(`/local/notebooks/audio?root=${encodeURIComponent(S.prefs.workspace || '')}&lang=${document.documentElement.lang}&name=${encodeURIComponent(name)}&file=${encodeURIComponent(btn.dataset.f)}&open=1`);
+  if (act === 'try') return nbTry(name, b.voice, btn);
+  if (act === 'book' || act === 'bookstop') {
+    if (act === 'book' && !b.voice) return toast(t('nb.vFirst'), 'err');
+    await local('/notebooks/book', { ...nbArgs(), name, source: btn.dataset.s, stop: act === 'bookstop' }).catch(err => toast(err.message, 'err'));
+    return loadNotebooks();
+  }
+  if (NB.busy[name]) return;
+  const run = async (label, args) => {
+    NB.busy[name] = label; renderNotebooks();
+    try {
+      const { result } = await local('/notebooks/run', { ...nbArgs(), name: args.name, args: args.args });
+      toast(result.replace(/\s*\(workspace file: .+?\)/, ''), result.startsWith('Error') ? 'err' : 'ok');
+    } catch (err) { toast(err.message, 'err'); }
+    delete NB.busy[name]; loadNotebooks();
+  };
+  if (act === 'url') {
+    const url = $('.nb-url', card).value.trim();
+    if (url) run(t('nb.adding'), { name: 'notebook_add', args: { notebook: name, url } });
+  }
+  if (act === 'audio') run(t('nb.making'), { name: 'notebook_audio', args: { notebook: name } });
+}
+
+async function nbTry(name, voice, btn) {   // a sentence in the notebook's voice
+  btn.disabled = true;
+  try {
+    const r = await fetch('/local/notebooks/sample', { method: 'POST', body: JSON.stringify({ ...nbArgs(), voice }) });
+    if (!r.ok) throw new Error(errMessage(await r.text(), r.status));
+    if (NB.audio) { NB.audio.el.pause(); URL.revokeObjectURL(NB.audio.url); NB.audio = null; }
+    const url = URL.createObjectURL(await r.blob()), el = new Audio(url);
+    NB.audio = { file: null, url, el };
+    el.onended = () => URL.revokeObjectURL(url);
+    el.play();
+  } catch (e) { toast(e.message, 'err'); }
+  btn.disabled = false;
+}
+
+async function nbPlay(name, file) {
+  const again = NB.audio?.file === file;
+  if (NB.audio) { NB.audio.el.pause(); URL.revokeObjectURL(NB.audio.url); NB.audio = null; }
+  if (!again) {
+    const r = await fetch(`/local/notebooks/audio?root=${encodeURIComponent(S.prefs.workspace || '')}&lang=${document.documentElement.lang}&name=${encodeURIComponent(name)}&file=${encodeURIComponent(file)}`);
+    if (r.ok) {
+      const url = URL.createObjectURL(await r.blob()), el = new Audio(url);
+      NB.audio = { file, url, el };
+      el.onended = () => { URL.revokeObjectURL(url); NB.audio = null; renderNotebooks(); };
+      el.play();
+    } else toast(errMessage(await r.text(), r.status), 'err');
+  }
+  renderNotebooks();
 }
 
 // ---------- skills ----------
@@ -2237,6 +2435,7 @@ function bind() {
   $('#settingsBtn').onclick = openSettings;
   $('#openModels').onclick = openModels;
   $('#openSkills').onclick = openSkills;
+  $('#openNotebooks').onclick = openNotebooks;
   $('#openTasks').onclick = openTasks;
   $('#openFeatures').onclick = openFeatures;
   $('#jobBar').onclick = async e => {
@@ -2294,6 +2493,110 @@ function bind() {
   });
 }
 
+// ---------- Telegram: the same assistant from the phone, while the app is open ----------
+// telegram.py takes the messages (voice notes already transcribed); here each one is answered like a chat message,
+// in a "Telegram" conversation, and the answer goes back with the charts and files it made.
+const TG = { busy: false, list: [], pending: null };
+const TG_NOTE = `The user is writing from Telegram on their phone: answer briefly, in plain text or short lists, and \
+avoid wide tables (they do not fit on a phone). The charts and the files you write or download are sent to them as \
+attachments (web pages as images, videos and audio playable, up to 50 MB each). To send a file that already exists in \
+the workspace, open it with show_file.`;
+
+const tgSend = (chat, text, photos = [], docs = []) =>
+  local('/telegram/send', { chat, text, photos, docs, root: S.prefs.workspace });
+
+async function pollTelegram() {
+  if (TG.busy || !S.cfg.telegram?.has_token) return;
+  TG.busy = true;
+  try {
+    const { messages } = await local('/telegram/inbox');
+    for (const m of messages) {   // one at a time, in order
+      try { await tgHandle(m); } catch (e) { await tgSend(m.chat, `⚠️ ${e.message}`).catch(() => {}); }
+    }
+  } catch { /* the app's server is not answering */ }
+  TG.busy = false;
+}
+
+function tgPart(f) {
+  if (f.type.startsWith('image/')) return { type: 'image_url', image_url: { url: f.data } };
+  if (DOC_EXT.includes('.' + f.name.split('.').pop().toLowerCase())) return { type: 'file', file: { filename: f.name, file_data: f.data } };
+  const text = new TextDecoder().decode(Uint8Array.from(atob(f.data.split(',')[1]), ch => ch.charCodeAt(0)));
+  return { type: 'text', text: `File \`${f.name}\`:\n\`\`\`\n${text}\n\`\`\`` };
+}
+
+async function tgHandle(m) {
+  const cmd = !m.files.length && m.text.match(/^\/([^\s@]+)(?:@\S+)?\s*(.*)$/s);
+  if (cmd) return tgCommand(m.chat, cmd[1].toLowerCase(), cmd[2].trim());
+  await refreshModels().catch(() => {});
+  const model = S.prefs.tgModel && info(S.prefs.tgModel).id ? S.prefs.tgModel : S.prefs.model;
+  if (!info(model).cloud && !info(model).loaded) return tgSend(m.chat, t('tg.notLoaded', { model }));
+  let c = S.chats.find(x => x.id === S.prefs.tgChat);
+  if (!c) {
+    c = { id: uid(), title: `Telegram · ${new Date().toLocaleDateString(S.prefs.lang || 'en')}`, created: Date.now(),
+      updated: Date.now(), messages: [] };
+    S.chats.push(c); S.prefs.tgChat = c.id;
+  }
+  const text = m.text || t('tg.seeAttached');
+  const msg = { role: 'user', content: m.files.length ? [...m.files.map(tgPart), { type: 'text', text }] : text };
+  if (m.files.length) { msg._att = m.files.map(f => ({ name: f.name, kind: f.type.startsWith('image/') ? 'image' : 'doc' })); msg._text = text; }
+  c.messages.push(msg); c.updated = Date.now(); save(); renderChatList();
+  const start = c.messages.length;
+  const prefs = { ...S.prefs, model, research: false, coord: false, web: true, files: true, skills: true, think: 'auto',
+    budget: null, fromTask: true, telegram: true };
+  let last;
+  try { last = await runTurn(c, prefs); }
+  catch (e) { last = { role: 'assistant', content: '', _model: model, _error: e.message }; c.messages.push(last); save(); }
+  const made = c.messages.slice(start);
+  const photos = made.filter(x => x.role === 'tool' && typeof x.content === 'string')
+    .map(x => x.content.match(/\(full path: (.+?\.(?:png|jpe?g))\)/i)?.[1]).filter(Boolean);
+  const docs = made.flatMap(x => x.tool_calls || []).filter(tc => ['write_file', 'show_file'].includes(tc.function.name))
+    .map(tc => { try { return JSON.parse(tc.function.arguments).path; } catch { return null; } }).filter(Boolean)
+    .concat(made.filter(x => x.role === 'tool' && typeof x.content === 'string')
+      .map(x => x.content.match(/\(workspace file: (.+?)\)/)?.[1] || x.content.match(/^Downloaded ".*" \(.*\) to (.+?)(?: \(ffmpeg|\. show_file)/)?.[1])
+      .filter(Boolean));
+  await tgSend(m.chat, last?.content?.trim() || (last?._error ? `⚠️ ${last._error}` : t('tasks.noAnswer')),
+    [...new Set(photos)], [...new Set(docs)]);
+}
+
+async function tgCommand(chat, cmd, arg) {
+  const label = id => info(id).label || id;
+  if (['nueva', 'new'].includes(cmd)) { S.prefs.tgChat = null; save(); return tgSend(chat, t('tg.newChat')); }
+  const showModels = ['modelos', 'models'].includes(cmd);
+  if (showModels || ['modelo', 'model'].includes(cmd)) {
+    await refreshModels().catch(() => {});
+    TG.list = S.models.filter(m => m.cloud || CHAT_TYPES.has(m.model_type)).map(m => m.id);
+  }
+  const n = parseInt(arg, 10), q = arg.toLowerCase();
+  const wanted = !arg ? null : n ? TG.list[n - 1] : TG.list.filter(id => label(id).toLowerCase().includes(q) || id.toLowerCase().includes(q));
+  if (showModels || (['modelo', 'model'].includes(cmd) && (!wanted || (Array.isArray(wanted) && wanted.length !== 1)))) {
+    const cur = S.prefs.tgModel || S.prefs.model;
+    const mark = id => id === cur ? '▶️' : info(id).cloud ? '☁️' : info(id).loaded ? '✅' : '⬜';
+    return tgSend(chat, `${t('tg.models')}\n\n${TG.list.map((id, i) => `${i + 1}. ${mark(id)} ${label(id)}`).join('\n')}\n\n${t('tg.modelsHint')}`);
+  }
+  if (['modelo', 'model'].includes(cmd)) {
+    const id = Array.isArray(wanted) ? wanted[0] : wanted;
+    if (info(id).cloud || info(id).loaded) { S.prefs.tgModel = id; save(); return tgSend(chat, t('tg.modelSet', { model: label(id) })); }
+    TG.pending = id;
+    const out = S.models.filter(m => !m.cloud && m.loaded && CHAT_TYPES.has(m.model_type)).map(m => m.id);
+    const busy = Object.keys(S.runs).length;
+    return tgSend(chat, t('tg.confirmLoad', { model: id, out: out.join(', ') || '—' }) + (busy ? `\n\n${t('tg.busy', { n: busy })}` : ''));
+  }
+  if (['si', 'sí', 'yes'].includes(cmd)) {
+    const id = TG.pending;
+    if (!id) return tgSend(chat, t('tg.nothingPending'));
+    TG.pending = null;
+    await tgSend(chat, t('tg.loading', { model: id }));
+    for (const m of S.models.filter(x => !x.cloud && x.loaded && CHAT_TYPES.has(x.model_type)))
+      await api(`/v1/models/${encodeURIComponent(m.id)}/unload`, { method: 'POST' });
+    await api(`/v1/models/${encodeURIComponent(id)}/load`, { method: 'POST' });
+    await refreshModels().catch(() => {});
+    S.prefs.tgModel = id; save();
+    return tgSend(chat, t('tg.loaded', { model: label(id) }));
+  }
+  if (cmd === 'no') { TG.pending = null; return tgSend(chat, t('tg.cancelled')); }
+  return tgSend(chat, t('tg.help'));
+}
+
 // ---------- start ----------
 (async function init() {
   marked.setOptions({ gfm: true });
@@ -2322,6 +2625,7 @@ function bind() {
   pollJobs();
   setInterval(pollHealth, 8000);
   setInterval(checkTasks, 30000); checkTasks();
+  setInterval(pollTelegram, 2000);
   setInterval(pollBrowser, 2000);   // the user can close the panel from its own toolbar
   setInterval(() => { if (S.online && !Object.keys(S.runs).length) refreshModels().catch(() => {}); }, 30000);
   $('#input').focus();
