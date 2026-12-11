@@ -370,3 +370,13 @@ details.plain > summary svg { width: 15px; height: 15px; }
 .nb-row .chev { width: 14px; height: 14px; color: var(--faint); transition: transform .15s; flex: none; }
 details[open] > summary .chev { transform: rotate(90deg); }
 .job summary.nb-row::-webkit-details-marker { display: none; }
+.compact-card { border: 1px dashed var(--border); border-radius: 10px; padding: 8px 12px; color: var(--muted); font-size: 13px; }
+.compact-card > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; }
+.compact-card > summary::-webkit-details-marker { display: none; }
+.compact-card > summary svg.lucide { width: 15px; height: 15px; flex-shrink: 0; }
+.compact-card .cc-body { margin-top: 10px; color: var(--text); line-height: 1.5; }
+.compact-card textarea { margin-top: 10px; width: 100%; }
+.compact-card .toolbar { margin: 8px 0 0; }
+#ctxMeter { cursor: pointer; }
+.lang-btn { font-size: 12px; font-weight: 650; letter-spacing: .04em; }
+.lang-btn:hover { color: var(--text); background: var(--panel); }

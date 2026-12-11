@@ -4,6 +4,12 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-11
+
+### Added
+- A language button (ES / EN) at the top right switches the whole interface in one click. Models still answer in the language you write in.
+- **Context compaction**: past a size (Settings, 50,000 tokens by default and at most 70 % of the model's context; 0 = never) the app makes room before the next request, with any model (oMLX, cloud, Apple). First it shortens older tool results (web pages, PDFs, searches) to a few lines, which loses nothing the user wrote; only if that is not enough, the model writes a summary of the older part (objective, corrections, decisions, exact figures, file paths, next steps) and the current request with its latest steps is sent as it is. A card in the chat shows where it happened and the summary, which can be corrected. The conversation is still kept and shown whole; editing an earlier question undoes it. By hand: type `/compact`, optionally with what to keep in mind (`/compact keep the debt figures`), or click the context meter. "Go on in a new chat" is now only used when compacting cannot make room. Tested with Qwen4-35B-A3B: after compacting, it still answered questions whose answers were only in the summarized part (a figure, a file path, a "do not use pandas", a destination dropped from a trip plan).
+
 ### Changed
 - New name, **Agents Workbench**, and a new icon. The repository moved to `Z3NN-AI/agents-workbench` (the old address redirects). `install.sh` builds `Agents Workbench.app` and removes the old `oMLX Remote Chat.app`. Your data stays where it was: the folders keep the old name (`~/Documents/oMLX Remote Chat`, `~/Library/Application Support/oMLX Remote Chat`), so conversations, skills, tools and permissions carry on as they were.
 
@@ -119,7 +125,8 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 First public release.
 
-[Unreleased]: https://github.com/Z3NN-AI/agents-workbench/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/Z3NN-AI/agents-workbench/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/Z3NN-AI/agents-workbench/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Z3NN-AI/agents-workbench/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Z3NN-AI/agents-workbench/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Z3NN-AI/agents-workbench/compare/v1.1.0...v1.2.0
