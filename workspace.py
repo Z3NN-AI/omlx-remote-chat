@@ -104,7 +104,7 @@ def fetch_pdf(root, url):
     if len(r.content) > 60 * 1024 * 1024:
         return "Error: the PDF is larger than 60 MB."
     name = re.sub(r"[^\w.\- ]+", "_", unquote(Path(urlsplit(url).path).name))[:120] or "documento.pdf"
-    if not name.lower().endswith(".pdf"):   # e.g. every CNMV document is ".../ver?t=<id>": one file per address
+    if not name.lower().endswith(".pdf"):   # e.g. ".../ver?t=<id>" for every document of a site: one file per address
         import hashlib
         name += "-" + hashlib.sha1(url.encode()).hexdigest()[:8] + ".pdf"
     out = _safe(folder, f"descargas/{name}")

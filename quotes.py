@@ -11,7 +11,6 @@ from zoneinfo import ZoneInfo
 import httpx
 
 import charts
-import cnmv
 
 TOOLS = [{"type": "function", "function": {
     "name": "stock_quote",
@@ -43,7 +42,6 @@ HISTORY_TOOLS.append({"type": "function", "function": {
                                                   "'Toyota', 'ITX.MC' (Inditex in Madrid)."},
         "period": {"type": "string", "enum": ["yearly", "quarterly"], "description": "Default yearly."}},
         "required": ["name"]}}})
-HISTORY_TOOLS += cnmv.TOOLS   # official announcements of Spanish companies
 # one close per day up to a year, then per week, then per month
 PERIODS = {"5d": "1d", "1mo": "1d", "3mo": "1d", "6mo": "1d", "1y": "1d", "2y": "1wk", "5y": "1wk", "10y": "1mo", "max": "1mo"}
 MAX_ROWS = 24   # rows of the table given to the model
@@ -184,8 +182,6 @@ def run(name, root, args):
         return history(root, args)
     if name == "company_financials":
         return financials(args)
-    if name == "cnmv_documents":
-        return cnmv.run(args)
     return quote(args)
 
 
