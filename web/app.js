@@ -217,6 +217,7 @@ function genParams(prefs = S.prefs) {
 
 const toolNames = list => new Set((list || []).map(x => x.function.name));
 const isFileTool = name => toolNames(S.cfg.file_tools).has(name);
+const isPluginTool = name => toolNames(S.cfg.plugin_tools).has(name);
 const isSkillTool = name => toolNames(S.cfg.skill_tools).has(name);
 const isBrowserTool = name => toolNames(S.cfg.browser_tools).has(name) || toolNames(S.cfg.show_tools).has(name)
   || toolNames(S.cfg.look_tools).has(name);
@@ -562,6 +563,33 @@ A helper model (${modelName(workerModel(prefs))}) does the hands-on work: web se
 const WORKER_NOTE = `## You are a helper agent
 A coordinator gave you the task below. Do it with your tools. Your final message is your report: what you did, what you found (with source URLs), which files you wrote and what you could not do. Never invent results.`;
 
+// One Mac serves the model: several helpers writing long answers at once ran it out of GPU memory ("Insufficient
+// Memory"), and all of them failed together. Helpers take turns to generate (their web reads still overlap); one
+// that hits the limit waits and tries the same step again, and fewer generate at once from then on.
+const OOM = /Insufficient Memory|OutOfMemory/i;
+const GEN = { max: 3, busy: 0, queue: [] };
+async function genSlot() {
+  if (GEN.busy < GEN.max) { GEN.busy++; return; }
+  await new Promise(r => GEN.queue.push(r));   // the slot is handed over by genRelease
+}
+function genRelease() {
+  if (GEN.busy <= GEN.max && GEN.queue.length) GEN.queue.shift()();
+  else GEN.busy--;
+}
+
+// A model can think through its whole reply limit and do nothing (it tried to read a table of figures in its
+// head). Twice per turn, the app tells it so and lets it go on, instead of stopping the work there.
+const CUT_NOTE = '\n\n[Note from the app: your last reply ran out of room while you were still thinking, so nothing '
+  + 'was done. Do not work it all out again in your head: take the next step now with one tool call (calculate for '
+  + 'figures, write_file for the file), and keep your thinking short.]';
+function nudgeAfterCut(messages, holder) {
+  if (!messages[messages.length - 1]?._cutThinking || (holder.cuts = (holder.cuts || 0) + 1) > 2) return false;
+  const prev = messages[messages.length - 2];
+  if (prev?.role === 'tool') prev.content += CUT_NOTE;
+  else messages.push({ role: 'user', content: CUT_NOTE.trim() });
+  return true;
+}
+
 async function runWorker(args, run, el) {
   const worker = workerModel(run.prefs);
   if (isTiny(worker) && !info(worker).id) await loadCloudModels(true).catch(() => {});   // starts `fm serve` again
@@ -577,12 +605,24 @@ async function runWorker(args, run, el) {
   const rounds = tiny ? TINY_ROUNDS : WORKER_ROUNDS;
   const c = { messages: [{ role: 'user', content: String(args.task || '') }] };
   el._subRun = { model: worker, messages: c.messages };   // saved with the result, to show and copy it later
-  let last = null;
+  let last = null, retries = 0;
+  const local = !tiny && !info(worker).cloud;
   try {
     for (let round = 0; round <= rounds; round++) {
       sub.tools = round >= rounds ? [] : tiny ? [...(S.cfg.quote_tools || []), ...(S.cfg.calc_tools || [])] : activeTools(sub.prefs);
-      last = await streamOnce(c, sub, sub.tools);
+      if (local) await genSlot();
+      try { last = await streamOnce(c, sub, sub.tools); }
+      catch (e) { if (!local || !OOM.test(e.message)) throw e; last = { role: 'assistant', content: '', _error: e.message }; }
+      finally { if (local) genRelease(); }
+      if (local && OOM.test(last._error || '') && retries < 5 && !run.abort.signal.aborted) {
+        retries++;
+        GEN.max = Math.max(1, Math.min(GEN.max, GEN.busy + 1) - 1);
+        await new Promise(r => setTimeout(r, 4000 * retries));
+        round--;   // the same step again
+        continue;
+      }
       c.messages.push(last);
+      if (!run.abort.signal.aborted && nudgeAfterCut(c.messages, sub)) { last = null; continue; }
       if (!last.tool_calls?.length || run.abort.signal.aborted) break;
       c.messages.push(...withLooks(await Promise.all(last.tool_calls.map(tc => runTool(tc, sub)))));
     }
@@ -614,7 +654,10 @@ function activeTools(prefs = S.prefs) {
   tools.push(...(S.cfg.calc_tools || []));   // exact sums, always
   if (prefs.web) tools.push(...(S.cfg.quote_tools || []), ...(S.cfg.history_tools || []), ...(S.cfg.card_tools || []),
     ...(S.cfg.video_tools || []));   // market data from Yahoo Finance; videos (yt-dlp)
+  if (prefs.web || prefs.files) tools.push(...(S.cfg.plugin_tools || []));   // the user's own tools (Tools folder)
   if (prefs.files) tools.push(...(S.cfg.file_tools || []));
+  const seen = info(prefs.model);
+  if (prefs.files && (seen.model_type === 'vlm' || seen.vision)) tools.push(...(S.cfg.pdf_look_tools || []));   // a PDF page as a picture
   if (prefs.files && S.cfg.images) tools.push(...(S.cfg.image_tools || []));   // saved in the workspace
   if (prefs.files) tools.push(...(S.cfg.chart_tools || []), ...(S.cfg.datacard_tools || []), ...(S.cfg.animation_tools || []),
     ...(S.cfg.asr_tools || []));   // charts, transcribing files
@@ -848,18 +891,107 @@ async function startServer() {
 // ---------- conversations ----------
 const cur = () => S.chats.find(c => c.id === S.currentId);
 
+// Chat folders: S.prefs.folders = [{ id, title, parent, open }], each chat keeps its folder id in c.folder.
+// Folders can hold folders. A chat whose folder no longer exists shows at the top level.
+const folders = () => (S.prefs.folders ||= []);
+const chatFolder = c => folders().some(f => f.id === c.folder) ? c.folder : null;
+
 function renderChatList() {
   $('#chatTitle').textContent = cur()?.title || t('side.newChat');
   $('#copyChatBtn').classList.toggle('hidden', !cur()?.messages.length);
   const list = [...S.chats].sort((a, b) => b.updated - a.updated);
-  $('#chatList').innerHTML = list.map(c => `
-    <div class="chat-item ${c.id === S.currentId ? 'active' : ''}" data-id="${c.id}">
+  const inside = id => [id, ...folders().filter(f => f.parent === id).flatMap(f => inside(f.id))];
+  const pad = d => `style="padding-left:${10 + d * 14}px"`;
+  const level = (parent, d) => folders().filter(f => (f.parent || null) === parent)
+    .sort((a, b) => a.title.localeCompare(b.title))
+    .map(f => {
+      const all = new Set(inside(f.id));
+      const mine = list.filter(c => all.has(chatFolder(c)));
+      return `<div class="chat-item folder-item" data-folder="${f.id}" draggable="true" ${pad(d)}>
+        ${icon(f.open ? 'chevron-down' : 'chevron-right', 'chev')}${icon(f.open ? 'folder-open' : 'folder', 'fic')}
+        <span class="t">${esc(f.title)}</span>
+        ${mine.some(c => S.runs[c.id]) ? `<span class="run" title="${t('chat.working')}">${icon('loader-2', 'spin')}</span>` : ''}
+        <span class="n">${mine.length || ''}</span>
+        <button class="ren" data-fsub="${f.id}" title="${t('folder.newSub')}">${icon('folder-plus')}</button>
+        <button class="ren" data-fren="${f.id}" title="${t('chat.rename')}">${icon('pencil')}</button>
+        <button class="del" data-fdel="${f.id}" title="${t('folder.delete')}">${icon('trash-2')}</button>
+      </div>${f.open ? level(f.id, d + 1) : ''}`;
+    }).join('')
+    + list.filter(c => chatFolder(c) === parent).map(c => `
+    <div class="chat-item ${c.id === S.currentId ? 'active' : ''}" data-id="${c.id}" data-in="${parent || ''}" draggable="true" ${pad(d)}>
       ${S.runs[c.id] ? `<span class="run" title="${t('chat.working')}">${icon('loader-2', 'spin')}</span>` : ''}
       <span class="t">${esc(c.title)}</span>
       <button class="ren" data-ren="${c.id}" title="${t('chat.rename')}">${icon('pencil')}</button>
       <button class="del" data-del="${c.id}" title="${t('chat.delete')}">${icon('trash-2')}</button>
-    </div>`).join('') || `<div class="empty-list">${t('chat.none')}</div>`;
+    </div>`).join('');
+  $('#chatList').innerHTML = level(null, 0) || `<div class="empty-list">${t('chat.none')}</div>`;
   icons();
+}
+
+function newFolder(parent = null) {
+  const f = { id: `f${Date.now().toString(36)}`, title: t('folder.untitled'), parent, open: true };
+  folders().push(f);
+  const p = folders().find(x => x.id === parent);
+  if (p) p.open = true;
+  save(); renderChatList(); startRename(f.id, true);
+}
+
+// Deleting a folder never deletes chats: its chats and folders move up one level.
+function deleteFolder(id) {
+  const f = folders().find(x => x.id === id);
+  if (!f || !confirm(t('folder.confirmDelete', { title: f.title }))) return;
+  for (const c of S.chats) if (c.folder === id) c.folder = f.parent || null;
+  for (const x of folders()) if (x.parent === id) x.parent = f.parent || null;
+  S.prefs.folders = folders().filter(x => x !== f);
+  save(); renderChatList();
+}
+
+// Drag a chat or a folder onto a folder (or onto a chat inside it) to move it there;
+// onto the "Conversations" heading or an empty part of the list to take it out of every folder.
+function bindChatDrag() {
+  const list = $('#chatList'), head = $('#chatsHead');
+  let drag = null;
+  const target = e => {
+    if (head.contains(e.target)) return { el: head, id: null };
+    const fo = e.target.closest('.folder-item');
+    if (fo) return { el: fo, id: fo.dataset.folder };
+    const ch = e.target.closest('.chat-item');
+    if (ch) return { el: ch, id: ch.dataset.in || null };
+    return { el: list, id: null };
+  };
+  // a folder cannot go into itself or into one of its own folders
+  const ok = id => !drag?.folder || !(function up(x) { return x && (x === drag.folder || up(folders().find(f => f.id === x)?.parent)); })(id);
+  const clear = () => document.querySelectorAll('.drop').forEach(el => el.classList.remove('drop'));
+  list.ondragstart = e => {
+    const el = e.target.closest('[data-id], [data-folder]');
+    if (!el) return;
+    drag = el.dataset.folder ? { folder: el.dataset.folder } : { chat: el.dataset.id };
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', '');
+  };
+  const over = e => {
+    if (!drag) return;
+    const tg = target(e);
+    clear();
+    if (!ok(tg.id)) return;
+    e.preventDefault();
+    tg.el.classList.add('drop');
+  };
+  const drop = e => {
+    if (!drag) return;
+    e.preventDefault(); clear();
+    const { id } = target(e);
+    if (ok(id)) {
+      if (drag.chat) { const c = S.chats.find(x => x.id === drag.chat); if (c) c.folder = id; }
+      else { const f = folders().find(x => x.id === drag.folder); if (f) f.parent = id; }
+      const p = folders().find(x => x.id === id);
+      if (p) p.open = true;
+      save(); renderChatList();
+    }
+    drag = null;
+  };
+  for (const el of [list, head]) { el.ondragover = over; el.ondrop = drop; }
+  list.ondragend = () => { drag = null; clear(); };
 }
 
 // The whole conversation as Markdown, with thinking, tool calls, results and the helper's work,
@@ -897,12 +1029,13 @@ function chatMarkdown(c) {
 }
 
 // Rename a conversation in place (pencil button or double click).
-function startRename(id) {
-  const c = S.chats.find(x => x.id === id);
-  const span = $(`.chat-item[data-id="${id}"] .t`);
+function startRename(id, folder = false) {
+  const c = folder ? folders().find(x => x.id === id) : S.chats.find(x => x.id === id);
+  const span = $(folder ? `.folder-item[data-folder="${id}"] .t` : `.chat-item[data-id="${id}"] .t`);
   if (!c || !span) return;
   const inp = document.createElement('input');
   inp.className = 'rename'; inp.value = c.title;
+  span.closest('[draggable]')?.setAttribute('draggable', 'false');   // so the mouse can select text in the box
   span.replaceWith(inp); inp.focus(); inp.select();
   let done = false;
   const finish = keep => {
@@ -1296,6 +1429,16 @@ title and URL of each. Never cite a page that was not read.
 7. ${S.cfg.browser ? 'Open the report with show_file. ' : ''}Then answer in the chat with the summary and the path of the report.`;
 }
 
+// Models think it is the year their training ended: they called last year "this year" and stopped at its results.
+function dateNote() {
+  const now = new Date(), y = now.getFullYear();
+  return `Today is ${now.toLocaleDateString('en-GB', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}. \
+Trust this date; do not try to work it out. Your own knowledge ends well before it: anything newer (this year's \
+results, prices, news) you only know from your tools. "This year" is ${y} and "last year" is ${y - 1}. For anything \
+recent, look for the newest figures (this year's quarters and half-year, not only last year's annual report), put \
+${y} in your searches, and say the date of each figure you give.`;
+}
+
 function systemPrompt(run) {
   if (run.tiny) return TINY_NOTE;
   const p = run.prefs;
@@ -1303,8 +1446,7 @@ function systemPrompt(run) {
   return [p.system, p.coord ? coordNote(p) : '', research ? researchNote(p) : '', run.worker ? WORKER_NOTE : '',
     p.files || research ? WORKSPACE_NOTE : '',
     p.skills ? skillsNote(run.skills) : '', p.telegram ? TG_NOTE : '',
-    `Today is ${new Date().toLocaleDateString('en-GB', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}. \
-Trust this date; do not try to work it out.`,
+    dateNote(),
     'Always answer in the language the user writes in.'].filter(Boolean).join('\n\n');
 }
 
@@ -1406,8 +1548,9 @@ async function runTurn(c, prefs) {
       const m = await streamOnce(c, run, run.tools);
       if (round === maxRounds && !m._aborted && !m._error) m._error = t('err.rounds', { n: maxRounds });   // made to stop
       c.messages.push(m); produced = true; save();
+      if (!run.abort.signal.aborted && nudgeAfterCut(c.messages, run)) { save(); continue; }
       if (!m.tool_calls?.length || run.abort.signal.aborted) break;
-      const results = await Promise.all(m.tool_calls.map(tc => runTool(tc, run)));
+      const results = await runCalls(m.tool_calls, run);
       const used = (m._stats?.prompt_tokens || 0) + (m._stats?.completion_tokens || 0);
       if (canContinue && !run.continueNoted && used > limit) {   // at the end, so the server's cache of the rest still holds
         run.continueNoted = true;
@@ -1565,6 +1708,7 @@ async function streamOnce(c, run, tools) {
   if (!m._aborted && !m._error) {
     if (finish === 'length') {   // the reply limit cut it: a half-written tool call cannot run
       calls = {};
+      if (!m.content.trim()) m._cutThinking = true;
       m._error = t(m.content.trim() ? 'err.cutAnswer' : 'err.cutThinking', { n: fmtNum(m._stats?.completion_tokens || 0) });
     } else if (!m.content.trim() && !Object.keys(calls).length) m._error = t('err.empty');
   }
@@ -1603,6 +1747,19 @@ function toolText(result) {
 const MAX_SAME_FAILS = 3;
 const isFailure = content => /^\s*Error\b/.test(content) || /^\s*\{\s*"ok"\s*:\s*false/.test(content);
 
+// Helpers on this Mac's server go one after another: each one's context stays in the server's memory while it
+// works, and three at once ran the Mac mini out of GPU memory and were slower. Apple's small model and cloud
+// helpers still go together. Other tools always run at once.
+async function runCalls(calls, run) {
+  const w = workerModel(run.prefs);
+  if (isTiny(w) || info(w).cloud) return Promise.all(calls.map(tc => runTool(tc, run)));
+  const out = new Array(calls.length);
+  const others = Promise.all(calls.map((tc, i) => tc.function.name === 'delegate_task' ? null : runTool(tc, run).then(r => { out[i] = r; })));
+  for (const [i, tc] of calls.entries()) if (tc.function.name === 'delegate_task') out[i] = await runTool(tc, run);
+  await others;
+  return out;
+}
+
 async function runTool(tc, run) {
   const el = toolEl(tc, null, true);
   run.body.appendChild(el); icons(); scrollBottom(run);
@@ -1618,6 +1775,11 @@ async function runTool(tc, run) {
     // Only run tools that were offered in this turn (a model may invent or remember other names).
     else if (!toolNames(run.tools).has(name)) content = `Error: the tool ${name} is not available. Use only the tools you were given.`;
     else if (isFileTool(name)) content = (await local('/files', { root: run.prefs.workspace, name, args })).result;
+    else if (isPluginTool(name)) content = (await local('/plugins/run', { name, root: run.prefs.workspace, args })).result;
+    else if (name === 'look_pdf_page') {
+      const r = await local('/pdf/look', { root: run.prefs.workspace, args });
+      content = r.result; image = r.image;
+    }
     else if (isSkillTool(name)) content = (await local('/skills/run', { root: run.prefs.skillsDir, name, args })).result;
     else if (name === 'delegate_task') content = await runWorker(args, run, el);
     else if (name === 'continue_in_new_chat') {
@@ -1628,7 +1790,7 @@ async function runTool(tc, run) {
     else if (isFinanceTool(name)) content = (await local('/quotes/run', { name, root: run.prefs.workspace, args })).result;
     else if (isCalcTool(name)) content = (await local('/calc/run', { args })).result;
     else if (isBrowserTool(name)) {
-      const r = await local('/browser/tool', { name, args, root: run.prefs.workspace });
+      const r = await local('/browser/tool', { name, args, root: run.prefs.workspace, lang: S.prefs.lang });
       content = r.result; image = r.image; pollBrowser();
     }
     else if (isChartTool(name)) content = (await local('/charts/run', { root: run.prefs.workspace, args })).result;
@@ -2499,7 +2661,28 @@ function bind() {
   });
 
   $('#newChat').onclick = () => { S.currentId = null; renderChatList(); renderMessages(); input.focus(); };
+  $('#newFolder').onclick = () => newFolder();
+  bindChatDrag();
+  const tools = () => {
+    $('#sideTools').classList.toggle('hidden', !!S.prefs.toolsHidden);
+    $('#toolsToggle').classList.toggle('closed', !!S.prefs.toolsHidden);
+  };
+  tools();
+  $('#toolsToggle').onclick = () => { S.prefs.toolsHidden = !S.prefs.toolsHidden; save(); tools(); };
   $('#chatList').onclick = e => {
+    const fb = e.target.closest('[data-fsub], [data-fren], [data-fdel]');
+    if (fb) {
+      if (fb.dataset.fsub) return newFolder(fb.dataset.fsub);
+      if (fb.dataset.fren) return startRename(fb.dataset.fren, true);
+      return deleteFolder(fb.dataset.fdel);
+    }
+    const fo = e.target.closest('.folder-item');
+    if (fo) {
+      if (e.detail !== 1) return;
+      const f = folders().find(x => x.id === fo.dataset.folder);
+      if (f) { f.open = !f.open; save(); renderChatList(); }
+      return;
+    }
     const del = e.target.closest('[data-del]');
     if (del) return deleteChat(del.dataset.del);
     const ren = e.target.closest('[data-ren]');

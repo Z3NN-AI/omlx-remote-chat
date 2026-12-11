@@ -50,6 +50,20 @@ svg.lucide { width: 17px; height: 17px; stroke-width: 1.8; flex-shrink: 0; }
 .chat-item .ren svg.lucide, .chat-item .del svg.lucide { width: 15px; height: 15px; }
 .chat-item input.rename { flex: 1; min-width: 0; font-size: 13.5px; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--accent); background: var(--bg); outline: none; }
 .empty-list { color: var(--faint); font-size: 13px; padding: 8px 10px; }
+.side-head { display: flex; align-items: center; justify-content: space-between; }
+.side-act { border: 0; background: none; padding: 2px; color: var(--faint); border-radius: 6px; display: flex; cursor: pointer; }
+.side-act:hover { color: var(--text); }
+.side-act svg.lucide { width: 15px; height: 15px; }
+.folder-item { gap: 5px; }
+.folder-item .chev, .folder-item .fic { width: 15px; height: 15px; flex-shrink: 0; color: var(--muted); }
+.folder-item .n { color: var(--faint); font-size: 12px; }
+.chat-item.drop, .side-head.drop { outline: 1px dashed var(--accent); outline-offset: -1px; }
+#chatList.drop { background: var(--panel); border-radius: 9px; }
+.tools-toggle { border: 0; background: none; cursor: pointer; font-family: inherit; width: 100%; padding: 0 8px; }
+.tools-toggle:hover { color: var(--text); }
+.tools-toggle svg.lucide { width: 14px; height: 14px; transition: transform .15s; }
+.tools-toggle.closed svg.lucide { transform: rotate(-90deg); }
+#sideTools { display: flex; flex-direction: column; gap: 8px; }
 
 .side-footer { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; }
 .server { padding: 4px 6px; }

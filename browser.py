@@ -5,6 +5,8 @@ AppKit objects may only be touched on the main thread, so every call goes throug
 """
 import base64
 import json
+import re
+import subprocess
 import threading
 import time
 from urllib.parse import quote, urlparse
@@ -19,6 +21,18 @@ READ_JS = """(() => {
   const el = main && main.innerText.length > 500 ? main : document.body;
   return JSON.stringify({ url: location.href, title: document.title, text: el ? el.innerText : '' });
 })()"""
+
+# A check that only a person can pass (CAPTCHA, "are you human", "superhuman speed"). The page waits in the side
+# browser for the user to solve it: their answer stays in its cookies, so the site lets the next pages through.
+CHECK = re.compile(r"captcha|velocidad sobrehumana|superhuman speed|nos ha intrigado|caught our attention|"
+                   r"verify (that )?you are (a )?human|verifica(r)? que eres (un )?humano|no eres un robot|"
+                   r"not a robot|are you a robot|unusual traffic|tr[aá]fico inusual|checking your browser|"
+                   r"just a moment\.\.\.|introduce los caracteres|enter the characters you see", re.I)
+CHECK_MAX = 4000      # a real page is longer than a check page
+HUMAN_WAIT = 180      # seconds the user has to solve it
+ASK = {"es": "Una web pide comprobar que eres una persona. Resuélvelo en el navegador lateral de la app: el modelo espera 3 minutos.",
+       "en": "A website wants to check you are a person. Solve it in the app's side browser: the model waits 3 minutes."}
+_one = threading.Lock()   # one page at a time in the side browser (helpers work in parallel)
 
 TOOLS = [
     {"type": "function", "function": {
@@ -374,7 +388,33 @@ def show(open_=True):
     return state()
 
 
-def open_url(url, wait=True):
+def _check(text):
+    body = text.split("\n\n", 1)[-1]
+    return len(body) < CHECK_MAX and bool(CHECK.search(body))
+
+
+def open_url(url, wait=True, lang="en"):
+    if not wait:
+        return _open(url, wait)
+    with _one:
+        text = _open(url, wait)
+        if not _check(text):
+            return text
+        subprocess.Popen(["osascript", "-e", "on run argv", "-e",
+                          "display notification (item 1 of argv) with title \"oMLX Remote Chat\" sound name \"Glass\"",
+                          "-e", "end run", ASK.get(lang, ASK["en"])])
+        end = time.time() + HUMAN_WAIT
+        while time.time() < end:
+            time.sleep(2)
+            text = read()
+            if not _check(text):
+                return "(The page asked for a human check and the user solved it.)\n\n" + text
+        return (text + "\n\n[Note from the app: this page is a check for robots (CAPTCHA). The user was asked to "
+                "solve it in the side browser and did not within 3 minutes. Do not open this site again now: tell "
+                "the user in your answer, so they can solve it and ask again.]")
+
+
+def _open(url, wait=True):
     if urlparse(url).scheme not in ("http", "https"):
         raise ValueError("only http and https URLs can be opened")
 
@@ -400,7 +440,7 @@ def read():
     d = json.loads(_js(READ_JS) or "{}")
     text = (d.get("text") or "").strip()
     if not text:
-        text = "(the page has no readable text yet: it may still be loading, or it may need a login)"
+        text = NO_TEXT + ": it may still be loading, or it may need a login)"
     elif len(text) > MAX_CHARS:
         text = text[:MAX_CHARS] + f"\n\n[... cut: the page has {len(text)} characters]"
     return f"Title: {d.get('title', '')}\nURL: {d.get('url', '')}\n\n{text}"
@@ -435,12 +475,28 @@ def look():
     return text, "data:image/jpeg;base64," + base64.b64encode(bytes(jpeg)).decode()
 
 
-def run(name, args):
+NO_TEXT = "(the page has no readable text yet"
+
+
+def _pdf(url, text, root):
+    """A PDF shows in the side browser as a picture with no text to read: read the file itself instead."""
+    if not (urlparse(url).path.lower().endswith(".pdf") or NO_TEXT in text):
+        return text
+    import workspace
+    try:
+        pdf = workspace.fetch_pdf(root, url)
+    except Exception as e:  # the page stays as it was read
+        return text if NO_TEXT not in text else f"{text}\n(Reading it as a PDF failed too: {e})"
+    return text if pdf.startswith("Error:") else pdf
+
+
+def run(name, args, lang="en", root=None):
     try:
         if name == "browser_read":
             return read()
         if name == "browser_open":
-            return open_url(str(args.get("url", "")).strip())
+            url = str(args.get("url", "")).strip()
+            return _pdf(url, open_url(url, lang=lang), root)
         return f"Error: unknown tool {name}"
     except Exception as e:  # shown to the model as the tool result
         return f"Error: {e}"

@@ -39,6 +39,7 @@ import decisions
 import audiobooks
 import notebooks
 import photos
+import plugins
 import cards
 import datacard
 import animation
@@ -55,7 +56,7 @@ import videos
 import workspace
 
 APP_NAME = "oMLX Remote Chat"
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
 DATA = Path.home() / "Library" / "Application Support" / APP_NAME
@@ -168,9 +169,9 @@ def public_config():
         "ssh_user": cfg.get("ssh_user", ""), "has_ssh_password": bool(cfg.get("ssh_password")),
         "default_model": cfg.get("default_model"), "max_rounds": cfg.get("max_tool_rounds", 50),
         "default_workspace": str(workspace.DEFAULT_ROOT), "default_skills": str(skills.DEFAULT_ROOT),
-        "file_tools": workspace.TOOLS, "skill_tools": skills.TOOLS, "languages": languages(),
+        "file_tools": workspace.TOOLS, "pdf_look_tools": workspace.LOOK_TOOLS, "skill_tools": skills.TOOLS, "languages": languages(),
         "images": images.available(), "image_tools": images.TOOLS, "quote_tools": quotes.TOOLS,
-        "history_tools": quotes.HISTORY_TOOLS, "calc_tools": calc.TOOLS,
+        "history_tools": quotes.HISTORY_TOOLS, "plugin_tools": plugins.TOOLS, "calc_tools": calc.TOOLS,
         "chart_tools": charts.TOOLS, "show_tools": browser.SHOW_TOOLS, "card_tools": cards.TOOLS, "datacard_tools": datacard.TOOLS, "animation_tools": animation.TOOLS + subtitles.TOOLS, "notebook_tools": notebooks.TOOLS,
         "video_tools": videos.TOOLS, "decision_tools": (decisions.TOOLS + (decisions.PHOTO_TOOLS if photos.available() else [])) if omlx else [], "asr_tools": asr.TOOLS if asr.available() else [], "tts": tts.available(), "mic": asr.mic_available(),
         "telegram": {"has_token": bool(cfg.get("telegram_token")), "users": cfg.get("telegram_users") or [],
@@ -371,6 +372,9 @@ class Handler(BaseHTTPRequestHandler):
             if job and Path(job["csv"]).exists():
                 subprocess.run(["open", "-R", job["csv"]])
             return self.send_json({"ok": bool(job)})
+        if path == "/local/plugins/run" and method == "POST":   # the user's own tools (Tools folder)
+            req = self.json_body()
+            return self.send_json({"result": plugins.run(req.get("name"), req.get("args") or {}, req.get("root"))})
         if path == "/local/quotes/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": quotes.run(req.get("name"), req.get("root"), req.get("args") or {})})
@@ -557,6 +561,13 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return None
+        if path == "/local/pdf/look" and method == "POST":   # a PDF page as a picture, for models that see
+            req = self.json_body()
+            try:
+                text, image = workspace.pdf_page_image(req.get("root"), req.get("args") or {})
+            except Exception as e:   # noqa: BLE001 - shown to the model
+                text, image = f"Error: {e}", None
+            return self.send_json({"result": text, "image": image})
         if path == "/local/fetch-pdf" and method == "POST":   # fetch_url met a PDF: read it here
             req = self.json_body()
             try:
@@ -601,7 +612,8 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:  # shown to the model as the tool result
                     text, image = f"Error: {e}", None
                 return self.send_json({"result": text, "image": image})
-            return self.send_json({"result": browser.run(req.get("name"), req.get("args") or {})})
+            return self.send_json({"result": browser.run(req.get("name"), req.get("args") or {}, req.get("lang") or "en",
+                                                         req.get("root"))})
         if path == "/local/chat" and method == "POST":
             return self.cloud_chat()
         if path == "/local/providers/models":

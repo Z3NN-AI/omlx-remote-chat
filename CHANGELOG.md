@@ -4,7 +4,16 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-11
+
 ### Added
+- **Chat folders**: the folder button next to "Conversations" makes a folder; drag a conversation onto a folder to put it there, or onto the "Conversations" heading to take it out. Folders can hold folders (Work › Clients), fold up with a click, and show how many conversations they hold and a spinner when one of them is working. Deleting a folder never deletes conversations: what it held moves up one level.
+- The sidebar's tool buttons (Translate, Features, Tasks, Skills, Notebooks, Models) fold up under a "Tools" heading, leaving the room for the conversations; the app remembers it.
+- **Your own tools**: Python files in `~/Documents/oMLX Remote Chat/Tools` (each with `TOOLS` and `run(name, args, root)`) are loaded when the app opens and offered to the models like the built-in tools, with Web or Folder on. Like the skills, they stay yours and are not part of the app.
+- `look_pdf_page` (models that see images): one page of a PDF of the workspace as a picture, for charts and tables that come out as broken text.
+- Long PDFs (more than 10 pages) come as a map of their pages, not as all their text: `find_in_pdf` says which pages mention some words, and `read_file` with `pages` reads only those. A 29-page results note went from about 16,000 tokens to under 300, and an annual report of hundreds of pages is read the same way.
+- Helpers on the Mac's own server work one after another, even when the coordinator asks for several at once: three at once ran a 32 GB Mac out of GPU memory and all failed. If one still hits the limit, it waits and does the same step again instead of losing its work. Apple's model and cloud helpers still work together.
+- A model that spends its whole reply limit thinking, without doing anything, is no longer the end of the work: twice per turn the app tells it so and it goes on with its next step (main chat and helpers).
 - Notebooks (sidebar › Notebooks), NotebookLM-style: a notebook is a folder of sources in the workspace (`cuadernos/` in Spanish, `notebooks/` in English) — PDF, EPUB, MOBI, FB2, XPS, Word and PowerPoint (through MarkItDown on oMLX), Markdown, text and CSV, plus web pages and videos (their transcript) added by address. Each source is cut into passages with its page or section, embedded with EmbeddingGemma on oMLX, and summarised by the chat model that is loaded. `notebook_search` mixes exact words (BM25) and meaning (vectors) and returns passages to cite with source and page; `notebook_list`, `notebook_add` and `notebook_audio` (a spoken overview read with the app's voice, saved as audio in the notebook) complete it. Files dropped in a notebook's folder from the Finder are indexed too. From Telegram, an audio overview comes back as a file.
 - Audiobooks: any source of a notebook read aloud whole, in one `.m4a` with chapters (from its headings). Each notebook has its own voice: one of the app's designed voices cloned with Qwen3-TTS, or Kokoro, both running on the oMLX server (much faster than a base Mac), or the Mac's voices. It goes piece by piece in the background with progress and time left, and can be stopped and continued, also after closing the app. The audio overview uses the notebook's voice too.
 - The Notebooks window follows the order it is used in: 1 · Sources (add files, web pages or videos; delete a source), 2 · Ask, Audiobook (voice, try it, pick the source) and Index (passages, size, re-index, delete the index). A deleted index is not rebuilt by itself until Index is pressed; deleted sources and notebooks go to the Trash. A source can be searched and read aloud as soon as its passages are ready; its summary comes later. The audio overview stays as a tool for the model (e.g. from Telegram), not as a button.
@@ -23,6 +32,9 @@ All notable changes to this project are listed here. Versions follow [semantic v
 - Long work goes on in a new chat by itself: past ~40,000 tokens (or half the model's context) the app tells the model, and if its progress is saved in workspace files it calls `continue_in_new_chat` with the message to carry on ("continúa la búsqueda de dividendos"). The new chat has the same model and switches and starts empty, so it is fast again and nothing is forgotten; at most 10 chats in a row. Not offered in Telegram chats or without the Folder switch.
 
 ### Fixed
+- `browser_open` reads PDFs: the side browser shows a PDF as a picture with no text, so the model got an empty page. The file is now downloaded into `descargas/` and read as `fetch_url` does.
+- PDFs from sites that send an incomplete certificate chain (some companies' investor pages) are read: the Mac's own certificate check is used, as browsers do (`truststore`).
+- A page that asks to prove you are a person (CAPTCHA, "superhuman speed", Cloudflare) no longer stops the work: a notification with sound asks the user to solve it in the side browser, and the model waits up to 3 minutes and goes on. Helpers working in parallel open pages in the side browser one at a time.
 - A coordinator can make a data card (`data_card`) with the figures its helpers brought: a scheduled market report asked for one, and neither the coordinator nor its helper (Apple's model, with only quotes and a calculator) had the tool.
 - `stock_quote` and `stock_history` give gold and silver ("oro", "plata", "gold", "silver"): COMEX futures in dollars per troy ounce. Yahoo's search gave an ETF for "oro" and a company called Gold.com for "gold".
 - Work left running no longer stops when nobody looks: macOS suspends a web page it cannot see (window covered or minimized, screen off), and the chat loop lives in the page, so a search left at night stopped at 23:35 and went on at 07:20 when the screen woke. The page is kept running, and while a chat works the Mac does not doze off (the screen still turns off).
@@ -104,7 +116,8 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 First public release.
 
-[Unreleased]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.0.0...v1.1.0

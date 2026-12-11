@@ -16,7 +16,7 @@
   <aside id="sidebar">
     <div class="brand"><img src="logo.svg" alt=""><span>oMLX Remote Chat</span></div>
     <button id="newChat" class="btn btn-primary"><i data-lucide="square-pen"></i> <span data-i18n="side.newChat"></span></button>
-    <div class="side-label" data-i18n="side.chats"></div>
+    <div class="side-label side-head" id="chatsHead"><span data-i18n="side.chats"></span><button id="newFolder" class="side-act" data-i18n-title="folder.new"><i data-lucide="folder-plus"></i></button></div>
     <div id="chatList"></div>
     <div class="side-footer">
       <div id="serverStatus" class="server">
@@ -25,13 +25,16 @@
         <div class="mem-txt"></div>
       </div>
       <button id="startServer" class="btn hidden"><i data-lucide="power"></i> <span data-i18n="server.start"></span></button>
-      <button id="openTranslate" class="btn"><i data-lucide="languages"></i> <span data-i18n="side.translate"></span></button>
       <div id="trMini" class="tr-mini hidden"></div>
+      <button id="toolsToggle" class="side-label side-head tools-toggle"><span data-i18n="side.tools"></span><i data-lucide="chevron-down"></i></button>
+      <div id="sideTools">
+      <button id="openTranslate" class="btn"><i data-lucide="languages"></i> <span data-i18n="side.translate"></span></button>
       <button id="openFeatures" class="btn"><i data-lucide="layout-grid"></i> <span data-i18n="side.features"></span></button>
       <button id="openTasks" class="btn"><i data-lucide="alarm-clock"></i> <span data-i18n="side.tasks"></span></button>
       <button id="openSkills" class="btn"><i data-lucide="sparkles"></i> <span data-i18n="side.skills"></span></button>
       <button id="openNotebooks" class="btn"><i data-lucide="book-open"></i> <span data-i18n="side.notebooks"></span></button>
       <button id="openModels" class="btn"><i data-lucide="boxes"></i> <span data-i18n="side.models"></span></button>
+      </div>
       <div class="unofficial" data-i18n="side.unofficial"></div>
     </div>
   </aside>
