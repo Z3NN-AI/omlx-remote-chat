@@ -8,6 +8,7 @@ from pathlib import Path
 DEFAULT_ROOT = Path.home() / "Documents" / "oMLX Remote Chat" / "Workspace"
 MAX_READ = 100_000
 MAX_LIST = 400
+MAX_FOLDER = 25   # a subfolder with more items is listed in one line
 
 
 def _fn(name, description, props, required):
@@ -19,11 +20,19 @@ _PATH = {"type": "string", "description": "Path relative to the workspace folder
 TOOLS = [
     _fn("list_files", "List the folders and files in the workspace (or in a subfolder), with sizes.",
         {"path": {"type": "string", "description": "Subfolder to list. Default: the workspace root."}}, []),
-    _fn("read_file", "Read a text file (Markdown, txt, csv, json…) from the workspace.", {"path": _PATH}, ["path"]),
+    _fn("read_file", "Read a file from the workspace: text (Markdown, txt, csv, json…) or a PDF (as text, page by page).",
+        {"path": _PATH}, ["path"]),
     _fn("write_file", "Create or overwrite a text file in the workspace. Missing parent folders are created "
         "automatically. Always write the complete file content. To copy a file that exists, use copy_path "
         "instead of writing it again.",
         {"path": _PATH, "content": {"type": "string", "description": "Full content of the file."}}, ["path", "content"]),
+    _fn("edit_file", "Change part of a text file of the workspace without writing it all again: 'old_text' (copied "
+        "exactly from the file, with enough around it to appear only once) is replaced by 'new_text'. For a small "
+        "fix in a long file (an HTML page, a document), use this instead of write_file.",
+        {"path": _PATH, "old_text": {"type": "string", "description": "The exact text to replace; it must appear "
+                                                                     "once in the file."},
+         "new_text": {"type": "string", "description": "The text to put in its place (empty to delete it)."}},
+        ["path", "old_text", "new_text"]),
     _fn("append_to_file", "Append text to the end of a file in the workspace (creates it if missing).",
         {"path": _PATH, "content": {"type": "string", "description": "Text to append."}}, ["path", "content"]),
     _fn("create_folder", "Create a folder (and any missing parent folders) in the workspace.", {"path": _PATH}, ["path"]),
@@ -66,6 +75,46 @@ def _trash(p):
         raise OSError(str(err))
 
 
+def pdf_text(p):
+    """A PDF as Markdown, with the page number before each page (to cite it)."""
+    import pymupdf4llm
+    pages = pymupdf4llm.to_markdown(str(p), page_chunks=True, show_progress=False, ignore_images=True)
+    text = "\n\n".join(f"--- page {x.get('metadata', {}).get('page', i + 1)} ---\n{x.get('text', '')}"
+                       for i, x in enumerate(pages))
+    if len(text.strip()) < 50 * max(len(pages), 1):   # under ~50 characters a page
+        text += "\n\n(Almost no text: it may be a scanned PDF, made of images.)"
+    return text
+
+
+def fetch_pdf(root, url):
+    """A PDF from the web (web fetch only reads pages): saved in descargas/ and returned as text."""
+    import re
+    from urllib.parse import unquote, urlsplit
+
+    import httpx
+    folder = Path(root or DEFAULT_ROOT).expanduser().resolve()
+    with httpx.Client(follow_redirects=True, timeout=httpx.Timeout(20.0, read=120.0),
+                      headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+                                             "(KHTML, like Gecko) Version/18.0 Safari/605.1.15"}) as c:
+        r = c.get(url)
+    if r.status_code != 200:
+        return f"Error: the web server returned HTTP {r.status_code}."
+    if not r.content.startswith(b"%PDF"):
+        return "Error: the address did not give a PDF file."
+    if len(r.content) > 60 * 1024 * 1024:
+        return "Error: the PDF is larger than 60 MB."
+    name = re.sub(r"[^\w.\- ]+", "_", unquote(Path(urlsplit(url).path).name))[:120] or "documento.pdf"
+    if not name.lower().endswith(".pdf"):   # e.g. every CNMV document is ".../ver?t=<id>": one file per address
+        import hashlib
+        name += "-" + hashlib.sha1(url.encode()).hexdigest()[:8] + ".pdf"
+    out = _safe(folder, f"descargas/{name}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(r.content)
+    text = pdf_text(out)
+    head = f"PDF from {url}, saved as {_rel(folder, out)} (read more of it with read_file).\n\n"
+    return head + (text if len(text) <= MAX_READ else text[:MAX_READ] + f"\n… (truncated: {len(text)} characters in total)")
+
+
 def run(root, name, args):
     """Run a tool and return the text the model will see."""
     root = Path(root or DEFAULT_ROOT).expanduser()
@@ -76,10 +125,18 @@ def run(root, name, args):
             base = _safe(root, args.get("path"))
             if not base.is_dir():
                 return f"Error: '{_rel(root, base)}' is not a folder"
-            lines = []
+            lines, folded = [], []
             for p in sorted(base.rglob("*")):
                 if any(part.startswith(".") for part in p.relative_to(root).parts):
                     continue
+                if any(f in p.parents for f in folded):
+                    continue
+                if p.is_dir() and p != base:   # a big folder in one line: its contents only when asked for
+                    n = sum(1 for _ in p.iterdir())
+                    if n > MAX_FOLDER:
+                        folded.append(p)
+                        lines.append(f"{_rel(root, p)}/  ({n} items: list_files with this path to see them)")
+                        continue
                 if len(lines) >= MAX_LIST:
                     lines.append("… (list truncated)")
                     break
@@ -87,15 +144,31 @@ def run(root, name, args):
             return "\n".join(lines) or "(empty folder)"
         if name == "read_file":
             p = _safe(root, args["path"])
-            text = p.read_text(encoding="utf-8", errors="replace")
+            text = pdf_text(p) if p.suffix.lower() == ".pdf" else p.read_text(encoding="utf-8", errors="replace")
             return text if len(text) <= MAX_READ else text[:MAX_READ] + f"\n… (truncated: {len(text)} characters in total)"
         if name in ("write_file", "append_to_file"):
             p = _safe(root, args["path"])
             p.parent.mkdir(parents=True, exist_ok=True)
             content = args.get("content", "")
+            if name == "append_to_file" and p.is_file() and p.stat().st_size and not content.startswith("\n"):
+                with p.open("rb") as f:   # models often leave out the last line break: rows came out glued together
+                    f.seek(-1, 2)
+                    if f.read(1) != b"\n":
+                        content = "\n" + content
             with p.open("a" if name == "append_to_file" else "w", encoding="utf-8") as f:
                 f.write(content)
             return f"OK: {'appended to' if name == 'append_to_file' else 'saved'} {_rel(root, p)} ({len(content)} characters)"
+        if name == "edit_file":
+            p = _safe(root, args["path"])
+            if not p.is_file():
+                return f"Error: '{_rel(root, p)}' is not a file"
+            text, old = p.read_text(encoding="utf-8"), args.get("old_text") or ""
+            n = text.count(old) if old else 0
+            if n != 1:
+                return (f"Error: 'old_text' appears {n} times in {_rel(root, p)}; it must appear exactly once. "
+                        + ("Copy it exactly from the file (read_file)." if n == 0 else "Include more text around it."))
+            p.write_text(text.replace(old, args.get("new_text") or ""), encoding="utf-8")
+            return f"OK: edited {_rel(root, p)}"
         if name == "create_folder":
             p = _safe(root, args["path"])
             p.mkdir(parents=True, exist_ok=True)

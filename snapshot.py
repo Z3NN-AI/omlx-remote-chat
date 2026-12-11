@@ -17,6 +17,7 @@ MAX_RATIO = 2.2    # a longer page is cut into images of at most this height/wid
 def to_png(html, out_dir=None):
     """The HTML file -> [PNG paths], in order. Raises RuntimeError if it cannot be drawn."""
     out_dir = Path(out_dir or tempfile.mkdtemp(prefix="omlx-shot-"))
+    out_dir.mkdir(parents=True, exist_ok=True)
     r = subprocess.run([sys.executable, str(Path(__file__).resolve()), str(Path(html).resolve()), str(out_dir)],
                        capture_output=True, text=True, timeout=90)
     shots = sorted(out_dir.glob("shot-*.png"))

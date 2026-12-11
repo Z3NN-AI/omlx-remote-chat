@@ -11,12 +11,15 @@ from zoneinfo import ZoneInfo
 import httpx
 
 import charts
+import cnmv
 
 TOOLS = [{"type": "function", "function": {
     "name": "stock_quote",
-    "description": "Latest price of a stock market index or a share: last close (or live price), change and date.",
+    "description": "Latest price of a stock market index, a share, an exchange rate, gold or silver: last close (or live price), "
+                   "change and date.",
     "parameters": {"type": "object", "properties": {
-        "name": {"type": "string", "description": "Index or company, e.g. 'Nikkei 225', 'KOSPI', 'DAX', 'Apple'."}},
+        "name": {"type": "string", "description": "Index, company or currency pair, e.g. 'Nikkei 225', 'KOSPI', 'DAX', "
+                                                  "'Apple', 'EUR/PLN', 'gold', 'silver'."}},
         "required": ["name"]}}}]
 
 HISTORY_TOOLS = [{"type": "function", "function": {
@@ -40,6 +43,7 @@ HISTORY_TOOLS.append({"type": "function", "function": {
                                                   "'Toyota', 'ITX.MC' (Inditex in Madrid)."},
         "period": {"type": "string", "enum": ["yearly", "quarterly"], "description": "Default yearly."}},
         "required": ["name"]}}})
+HISTORY_TOOLS += cnmv.TOOLS   # official announcements of Spanish companies
 # one close per day up to a year, then per week, then per month
 PERIODS = {"5d": "1d", "1mo": "1d", "3mo": "1d", "6mo": "1d", "1y": "1d", "2y": "1wk", "5y": "1wk", "10y": "1mo", "max": "1mo"}
 MAX_ROWS = 24   # rows of the table given to the model
@@ -84,6 +88,10 @@ MAIN_INDEXES = {
     "^MERV": "merval, argentina",
     "^GSPTSE": "tsx, s&p tsx, canada",
 }
+# Gold and silver: Yahoo's search gives shares and ETFs ("oro" an ETF, "gold" a company), never the metal. These are the
+# COMEX futures, the usual reference price, in US dollars per troy ounce.
+METALS = {"GC=F": "gold, oro, xau, gold price, precio oro", "SI=F": "silver, plata, xag, silver price, precio plata"}
+METAL_ALIASES = {alias: sym for sym, names in METALS.items() for alias in [*names.split(", "), sym.lower()]}
 FILLER = {"index", "indice", "the", "bolsa", "de", "del", "la", "stock", "market", "exchange", "of"}
 
 
@@ -95,6 +103,39 @@ def _norm(name):
 
 
 ALIASES = {alias: sym for sym, names in MAIN_INDEXES.items() for alias in names.split(", ")}
+
+# Spanish companies by their usual name: Yahoo's search misses some Madrid listings ("Inditex" gives Milan,
+# Mexico or Frankfurt, never ITX.MC) and the user follows the Spanish market.
+SPAIN = {
+    "ACS.MC": "acs", "ACX.MC": "acerinox", "BBVA.MC": "bbva, banco bilbao vizcaya, banco bilbao vizcaya argentaria",
+    "BKT.MC": "bankinter", "ANA.MC": "acciona", "CABK.MC": "caixabank, caixa bank", "ENG.MC": "enagas",
+    "NTGY.MC": "naturgy, gas natural", "GRF.MC": "grifols", "FER.MC": "ferrovial",
+    "RED.MC": "redeia, red electrica, red electrica espana", "ITX.MC": "inditex, zara, industria diseno textil",
+    "REP.MC": "repsol", "IBE.MC": "iberdrola", "IDR.MC": "indra", "MAP.MC": "mapfre", "TEF.MC": "telefonica",
+    "SCYR.MC": "sacyr", "SAB.MC": "sabadell, banco sabadell", "SAN.MC": "santander, banco santander",
+    "COL.MC": "colonial, inmobiliaria colonial", "IAG.MC": "iag, international airlines group", "ELE.MC": "endesa",
+    "AMS.MC": "amadeus", "ROVI.MC": "rovi, laboratorios rovi", "SLR.MC": "solaria", "FDR.MC": "fluidra",
+    "MTS.MC": "arcelormittal, arcelor mittal", "MRL.MC": "merlin, merlin properties", "LOG.MC": "logista",
+    "AENA.MC": "aena", "CLNX.MC": "cellnex", "UNI.MC": "unicaja, unicaja banco", "ANE.MC": "acciona energia",
+    "PUIG.MC": "puig", "SAI.MC": "substrate ai, substrate artificial intelligence", "ALNT.MC": "alantra",
+    "EAT.MC": "amrest", "ATRY.MC": "atrys, atrys health", "ADX.MC": "audax, audax renovables", "AZK.MC": "azkoyen",
+    "CBAV.MC": "clinica baviera, baviera", "BKY.MC": "berkeley energia", "CASH.MC": "prosegur cash",
+    "OLE.MC": "deoleo", "DOM.MC": "dominion, global dominion", "ENER.MC": "ecoener",
+    "EDR.MC": "edreams, edreams odigeo", "ENC.MC": "ence", "EZE.MC": "ezentis", "GEST.MC": "gestamp",
+    "IZER.MC": "izertis", "LGT.MC": "lingotes, lingotes especiales", "NTH.MC": "naturhouse",
+    "NXT.MC": "nextil, nueva expresion textil", "NEA.MC": "nicolas correa", "ORY.MC": "oryzon",
+    "PRM.MC": "prim", "PSG.MC": "prosegur", "RJF.MC": "reig jofre", "GSJ.MC": "grupo san jose, san jose",
+    "TLGO.MC": "talgo", "TSK.MC": "tsk", "TUB.MC": "tubacex", "VOC.MC": "vocento", "EBRO.MC": "ebro, ebro foods",
+    "CAF.MC": "caf", "CIE.MC": "cie, cie automotive", "FAE.MC": "faes, faes farma", "VIS.MC": "viscofan",
+    "ALM.MC": "almirall", "VID.MC": "vidrala", "GRE.MC": "grenergy",
+    "PHM.MC": "pharma mar, pharmamar", "LDA.MC": "linea directa, linea directa aseguradora", "MEL.MC": "melia",
+    "TRE.MC": "tecnicas reunidas", "A3M.MC": "atresmedia", "ENO.MC": "elecnor",
+    "R4.MC": "renta 4", "MVC.MC": "metrovacesa", "HOME.MC": "neinor, neinor homes", "OHLA.MC": "ohla",
+    "MCM.MC": "miquel y costas", "IBG.MC": "iberpapel",
+}
+SPAIN_ALIASES = {alias: sym for sym, names in SPAIN.items() for alias in names.split(", ")}
+# Secondary listings of companies quoted elsewhere: German regional exchanges, Tradegate, Mexico, Aequitas NEO, OTC
+SECONDARY = {"HAM", "HAN", "MUN", "STU", "FRA", "DUS", "BER", "TLO", "MEX", "NEO", "PNK", "OQX"}
 
 
 def _symbol(client, name, kinds=("INDEX", "EQUITY", "ETF")):
@@ -114,13 +155,28 @@ def candidates(client, name, kinds=("INDEX", "EQUITY", "ETF")):
         i, x = item
         sym = x["symbol"].upper()
         exact = q in (sym, sym.lstrip("^").split(".")[0])   # "WIG" is WIG.WA, "ITX.MC" is ITX.MC
-        secondary = "CDR" in (x.get("shortname") or "").upper() or x.get("exchange") == "PNK"   # other countries' receipts, OTC
-        return (not exact, x["quoteType"] == "ETF", secondary, i)   # then Yahoo's own order
+        secondary = "CDR" in (x.get("shortname") or "").upper() or x.get("exchange") in SECONDARY   # receipts, OTC…
+        return (not exact, x["quoteType"] == "ETF", secondary, not sym.endswith(".MC"), i)   # Madrid, then Yahoo's order
     return [x["symbol"] for _, x in sorted(enumerate(found), key=rank)]
 
 
+CURRENCIES = {"EUR", "USD", "GBP", "JPY", "CHF", "CNY", "PLN", "SEK", "NOK", "DKK", "CZK", "HUF", "RON", "BGN", "TRY",
+              "CAD", "AUD", "NZD", "MXN", "BRL", "INR", "KRW", "HKD", "SGD", "ZAR", "ILS"}
+
+
+def _pair(name):
+    """'EUR/PLN', 'EURPLN' or 'EURPLN=X' -> Yahoo's 'EURPLN=X' (its search finds certificates, not the rate)."""
+    import re
+    m = re.fullmatch(r"\s*([A-Za-z]{3})\s*[/ -]?\s*([A-Za-z]{3})(?:=X)?\s*", name or "")
+    if m and m.group(1).upper() in CURRENCIES and m.group(2).upper() in CURRENCIES:
+        return f"{m.group(1).upper()}{m.group(2).upper()}=X"
+    return None
+
+
 def _resolve(client, name, kinds=("INDEX", "EQUITY", "ETF")):
-    return (ALIASES.get(_norm(name)) if "INDEX" in kinds else None) or _symbol(client, name, kinds)
+    return (_pair(name) or METAL_ALIASES.get(name.strip().lower()) or METAL_ALIASES.get(_norm(name))
+            or (ALIASES.get(_norm(name)) if "INDEX" in kinds else None)
+            or (SPAIN_ALIASES.get(_norm(name)) if "EQUITY" in kinds else None) or _symbol(client, name, kinds))
 
 
 def run(name, root, args):
@@ -128,6 +184,8 @@ def run(name, root, args):
         return history(root, args)
     if name == "company_financials":
         return financials(args)
+    if name == "cnmv_documents":
+        return cnmv.run(args)
     return quote(args)
 
 
@@ -161,7 +219,7 @@ def quote(args):
     change = f", {price - prev:+,.2f} ({(price - prev) / prev * 100:+.2f}%) vs previous close {prev:,.2f}" if prev else ""
     state = "MARKET OPEN, live price, not a close yet" if is_open else "Close"
     return (f"{m.get('longName') or m.get('shortName') or sym} ({sym}), {state}, {when:%Y-%m-%d %H:%M} {tz.key} time: "
-            f"{price:,.2f} {m.get('currency') or ''}{change}.")
+            f"{price:,.2f} {m.get('currency') or ''}{' per troy ounce' if sym in METALS else ''}{change}.")
 
 
 def history(root, args):

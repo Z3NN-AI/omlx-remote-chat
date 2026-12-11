@@ -144,7 +144,8 @@ async function loadState() {
 // ---------- models ----------
 const info = (id = S.prefs.model) => S.models.find(m => m.id === id) || {};
 const isVision = () => info().model_type === 'vlm';
-const modelName = id => info(id).label || String(id || '').replace(/^@[^/]+\//, '');
+const modelName = id => info(id).label || (String(id || '').startsWith('@apple/') ? t(`apple.${String(id).slice(7)}`)
+  : String(id || '').replace(/^@[^/]+\//, ''));
 const omlxUp = () => S.cfg.omlx && S.online;
 
 async function refreshModels() {
@@ -220,7 +221,8 @@ const isSkillTool = name => toolNames(S.cfg.skill_tools).has(name);
 const isBrowserTool = name => toolNames(S.cfg.browser_tools).has(name) || toolNames(S.cfg.show_tools).has(name)
   || toolNames(S.cfg.look_tools).has(name);
 const isChartTool = name => toolNames(S.cfg.chart_tools).has(name);
-const isCardTool = name => toolNames(S.cfg.card_tools).has(name);
+const isAnimationTool = name => toolNames(S.cfg.animation_tools).has(name);
+const isCardTool = name => toolNames(S.cfg.card_tools).has(name) || toolNames(S.cfg.datacard_tools).has(name);
 const isNotebookTool = name => toolNames(S.cfg.notebook_tools).has(name);
 const isDecisionTool = name => toolNames(S.cfg.decision_tools).has(name);
 // Decision models answer typed questions with probabilities instead of writing. oMLX marks the ones it runs with its own
@@ -278,7 +280,7 @@ const isImageTool = name => toolNames(S.cfg.image_tools).has(name);
 const isFinanceTool = name => toolNames(S.cfg.quote_tools).has(name) || toolNames(S.cfg.history_tools).has(name);
 const isCalcTool = name => toolNames(S.cfg.calc_tools).has(name);
 // Apple's models have a tiny context: as helpers they get two small tools and a two-line prompt.
-const isTiny = id => info(id).provider === 'apple';
+const isTiny = id => info(id).provider === 'apple' || String(id || '').startsWith('@apple/');
 
 // ---------- features (what the app can do, with an example to try) ----------
 // [id, icon, switches it needs, when it is available, action instead of an example]
@@ -357,7 +359,7 @@ function lastSlot(task, now = new Date()) {
 // oMLX models the task needs that are not loaded (a task never loads them by itself).
 function missingModels(task) {
   const ids = [task.model, ...(task.coord ? [workerModel(taskPrefs(task))] : [])];
-  return [...new Set(ids)].filter(id => !info(id).cloud && !(S.online && info(id).loaded));
+  return [...new Set(ids)].filter(id => isTiny(id) ? !info(id).id : !info(id).cloud && !(S.online && info(id).loaded));
 }
 
 async function checkTasks() {
@@ -376,6 +378,8 @@ async function checkTasks() {
   }
   // Which models are loaded now: the list is not refreshed while a conversation runs, and it may have changed.
   if (due.length) await refreshModels().catch(() => {});
+  // Apple's model missing: asking for the list starts `fm serve` again
+  if (due.some(([task]) => missingModels(task).some(isTiny))) await loadCloudModels(true).catch(() => {});
   for (const [task, slot] of due) {
     if (missingModels(task).length) S.pending[task.id] = slot;
     else runTask(task, slot);
@@ -421,7 +425,8 @@ function renderTaskBar() {
   $('#taskBar').innerHTML = items.map(([task, slot]) => {
     const miss = missingModels(task);
     return `<div class="task-due">${icon('alarm-clock')}<span class="t">${esc(t('tasks.missed', { name: task.name, time: when(slot) }))}`
-      + `${miss.length ? ` · ${esc(t('tasks.notLoaded', { models: miss.map(modelName).join(', ') }))}` : ''}</span>`
+      + `${miss.some(isTiny) ? ` · ${esc(t('model.appleDown'))}` : ''}`
+      + `${miss.some(id => !isTiny(id)) ? ` · ${esc(t('tasks.notLoaded', { models: miss.filter(id => !isTiny(id)).map(modelName).join(', ') }))}` : ''}</span>`
       + `<button class="btn btn-small btn-accent" data-trun="${task.id}">${t('tasks.runNow')}</button>`
       + `<button class="btn btn-small" data-tskip="${task.id}">${t('tasks.skip')}</button></div>`;
   }).join('');
@@ -437,7 +442,9 @@ function openTasks() {
 
 function taskSummary(k) {
   const days = DAY_KEYS.filter(d => k.days.includes(d)).map(weekday).join(' ');
-  return `${days} · ${k.time} · ${modelName(k.model)}${k.coord ? ` → ${modelName(workerModel(taskPrefs(k)))}` : ''} · `
+  const on = TOOL_TOGGLES.filter(([key]) => k[key]).map(([key, , lbl]) => key === 'coord'
+    ? t('tasks.coordWith', { model: modelName(workerModel(taskPrefs(k))) || '?' }) : lbl ? t(lbl) : 'MCP');
+  return `${days} · ${k.time} · ${modelName(k.model)} · ${on.join(', ') || t('tasks.noTools')} · `
     + (k.lastRun ? t('tasks.last', { when: new Date(k.lastRun).toLocaleString(S.prefs.lang || 'en') }) : t('tasks.never'));
 }
 
@@ -527,13 +534,16 @@ const DELEGATE_TOOL = { type: 'function', function: {
   parameters: { type: 'object', properties: {
     task: { type: 'string', description: 'The task, with its context and the expected result.' } }, required: ['task'] } } };
 const WORKER_ROUNDS = 30;
+const MCP_MAX = 8000;   // characters of an MCP tool's result given to the model
 const TINY_ROUNDS = 3;
 const TINY_NOTE = 'Do the task with your tools and answer in one or two short sentences with the figures it gave you. Never invent figures. '
   + 'You only have stock_quote and calculate: if the task needs anything else (files, PDFs, web pages), answer only "I cannot do this task: I only have market quotes and a calculator."';
 
 // The helper model: the one chosen in Settings, else a model loaded in oMLX, else the coordinator itself.
 function workerModel(prefs) {
-  if (prefs.worker && info(prefs.worker).id) return prefs.worker;
+  // The chosen helper, even if it is not there now: never another one in its place without saying so
+  // (Apple's model is there only while `fm serve` runs; a task waits in its bar until it is back).
+  if (prefs.worker) return prefs.worker;
   return S.models.find(m => !m.cloud && m.loaded && isChatModel(m))?.id || prefs.model;
 }
 
@@ -554,6 +564,9 @@ A coordinator gave you the task below. Do it with your tools. Your final message
 
 async function runWorker(args, run, el) {
   const worker = workerModel(run.prefs);
+  if (isTiny(worker) && !info(worker).id) await loadCloudModels(true).catch(() => {});   // starts `fm serve` again
+  if (isTiny(worker) && !info(worker).id)
+    return 'Error: the helper (Apple\'s model) is not available: `fm serve` is not running on this Mac. Tell the user; do not do the task yourself.';
   if (!info(worker).cloud && !S.online) return 'Error: the oMLX server is offline, so the helper model cannot work.';
   const box = subAgentEl({ model: worker, messages: [] });
   el.open = true; el.appendChild(box); el._sub = box; icons();
@@ -590,6 +603,7 @@ function activeTools(prefs = S.prefs) {
     const tools = [DELEGATE_TOOL, ...(S.cfg.calc_tools || [])];
     if (prefs.files) tools.push(...(S.cfg.file_tools || []));
     if (prefs.files && S.cfg.browser) tools.push(...(S.cfg.show_tools || []));   // e.g. to open the final report
+    if (prefs.files) tools.push(...(S.cfg.datacard_tools || []));   // a card with the figures the helpers brought
     if (prefs.files) tools.push(...(S.cfg.notebook_tools || []));   // the user's notebooks of sources
     tools.push(...decisionTools(prefs));   // quick and small: no need to delegate
     if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
@@ -602,7 +616,8 @@ function activeTools(prefs = S.prefs) {
     ...(S.cfg.video_tools || []));   // market data from Yahoo Finance; videos (yt-dlp)
   if (prefs.files) tools.push(...(S.cfg.file_tools || []));
   if (prefs.files && S.cfg.images) tools.push(...(S.cfg.image_tools || []));   // saved in the workspace
-  if (prefs.files) tools.push(...(S.cfg.chart_tools || []), ...(S.cfg.asr_tools || []));   // charts, transcribing files
+  if (prefs.files) tools.push(...(S.cfg.chart_tools || []), ...(S.cfg.datacard_tools || []), ...(S.cfg.animation_tools || []),
+    ...(S.cfg.asr_tools || []));   // charts, transcribing files
   if (prefs.files) tools.push(...(S.cfg.notebook_tools || []));   // the user's notebooks of sources (NotebookLM-style)
   if (prefs.files && S.cfg.browser) tools.push(...(S.cfg.show_tools || []));   // workspace files in the side browser
   if (prefs.skills) tools.push(...(S.cfg.skill_tools || []));
@@ -998,12 +1013,29 @@ function toolEl(tc, result, running) {
   $('.tool-body', d).textContent = result ?? t('tool.running');
   if (typeof result === 'string' && result.startsWith('Error')) d.classList.add('err');
   // an image made with Image Playground, or a chart, is shown under its tool call
-  const img = (isImageTool(tc.function.name) || isFinanceTool(tc.function.name) || isChartTool(tc.function.name) || isCardTool(tc.function.name)) && typeof result === 'string'
-    && result.match(/\(full path: (.+?\.png)\)/);
-  if (img) {
+  const img = (isImageTool(tc.function.name) || isFinanceTool(tc.function.name) || isChartTool(tc.function.name) || isCardTool(tc.function.name)
+    || isAnimationTool(tc.function.name)) && typeof result === 'string' && result.match(/\(full path: ([^()]+?\.png)\)/);
+  const video = isAnimationTool(tc.function.name) && typeof result === 'string' && result.match(/\(full path: ([^()]+?\.mp4)\)/);
+  if (img || video) {
     const wrap = document.createElement('div');
     wrap.className = 'tool-image';
-    wrap.innerHTML = `<img src="/local/image?t=${encodeURIComponent(TOKEN)}&path=${encodeURIComponent(img[1])}" alt="" loading="lazy">`;
+    if (img) {
+      wrap.innerHTML = `<img src="/local/image?t=${encodeURIComponent(TOKEN)}&path=${encodeURIComponent(img[1])}" alt="" loading="lazy">`
+        + `<button class="btn btn-small img-copy">${icon('copy')} ${t('common.copyImage')}</button>`;
+      $('.img-copy', wrap).onclick = async () => {
+        const r = await local('/copy-image', { path: img[1] }).catch(() => ({}));
+        toast(t(r.ok ? 'common.imageCopied' : 'common.imageNotCopied'), r.ok ? 'ok' : 'err');
+      };
+    }
+    if (video) {
+      wrap.insertAdjacentHTML('afterbegin',
+        `<video controls preload="metadata" src="/local/image?t=${encodeURIComponent(TOKEN)}&path=${encodeURIComponent(video[1])}"></video>`
+        + `<button class="btn btn-small img-copy vid-copy">${icon('copy')} ${t('common.copyVideo')}</button>`);
+      $('.vid-copy', wrap).onclick = async () => {
+        const r = await local('/copy-image', { path: video[1] }).catch(() => ({}));
+        toast(t(r.ok ? 'common.fileCopied' : 'common.fileNotCopied'), r.ok ? 'ok' : 'err');
+      };
+    }
     const frag = document.createDocumentFragment();
     frag.append(d, wrap);
     return frag;
@@ -1218,8 +1250,9 @@ function renderAttachments() {
 // ---------- sending and streaming ----------
 // Extra system instructions when the model can use the workspace / skills.
 const WORKSPACE_NOTE = `You have a workspace folder on the user's computer and tools to manage it \
-(list_files, read_file, write_file, append_to_file, create_folder, copy_path, move_path, delete_path). Paths are \
-relative to that folder.
+(list_files, read_file, write_file, edit_file, append_to_file, create_folder, copy_path, move_path, delete_path). \
+Paths are relative to that folder.
+- To fix part of a file that exists, use edit_file (replace only that piece) instead of writing it all again.
 - To copy or keep a file that already exists (a transcript, a chart…), use copy_path: never type its content again \
 with write_file, because a long text typed from memory comes out changed.
 - When the user asks you to create, extend or improve documents, save them as Markdown (.md) files organised in \
@@ -1250,7 +1283,7 @@ and blogs mainly to find them.
 4. Your memory is limited: read at most about 10 pages in total. After each useful page, append its key facts, figures \
 and dates with the URL to research/<short-name>/notes.md (append_to_file). Write the report from those notes.`;
   return `## Research mode
-Today is ${new Date().toLocaleDateString('en-CA')}. The user wants a researched answer with sources, not a quick one. Work like this:
+The user wants a researched answer with sources, not a quick one. Work like this:
 1. Split the question into 3–6 concrete sub-questions. Show this plan to the user in a few lines and go on at once, \
 without waiting for an answer.
 2. Choose a short folder name for this research: research/<short-name>/ in the workspace.
@@ -1270,6 +1303,8 @@ function systemPrompt(run) {
   return [p.system, p.coord ? coordNote(p) : '', research ? researchNote(p) : '', run.worker ? WORKER_NOTE : '',
     p.files || research ? WORKSPACE_NOTE : '',
     p.skills ? skillsNote(run.skills) : '', p.telegram ? TG_NOTE : '',
+    `Today is ${new Date().toLocaleDateString('en-GB', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}. \
+Trust this date; do not try to work it out.`,
     'Always answer in the language the user writes in.'].filter(Boolean).join('\n\n');
 }
 
@@ -1335,6 +1370,19 @@ async function send(edit) {
   }
 }
 
+// A long conversation gets slow and the model forgets details: past this size the app suggests going on in a
+// new chat. Only when the work is kept in workspace files, so nothing is lost; at most CONTINUE_CHAIN chats in a row.
+const CONTINUE_AT = 40000;   // tokens (or half the model's context, if smaller)
+const CONTINUE_CHAIN = 10;
+const CONTINUE_TOOL = { type: 'function', function: {
+  name: 'continue_in_new_chat',
+  description: 'Go on in a new, empty chat: the app opens it with the same model and switches and sends it your message '
+    + 'as if the user wrote it. Use it only when the app tells you this conversation is long and your progress is '
+    + 'saved in workspace files, so the new chat can pick it up from them.',
+  parameters: { type: 'object', properties: {
+    message: { type: 'string', description: 'The message that makes the new chat carry on, e.g. the user\'s own '
+      + 'way of asking to continue ("continúa la búsqueda de dividendos").' } }, required: ['message'] } } };
+
 // Answer the last message of conversation c (the user's) with these settings: the model talks and uses
 // its tools until it is done. Each conversation works on its own, with the settings it had when it started.
 // Throws if it failed before anything arrived; returns the last message.
@@ -1343,32 +1391,62 @@ async function runTurn(c, prefs) {
   const run = { chatId: c.id, abort: new AbortController(), prefs: structuredClone(prefs), skills: [...S.skills],
     start: c.messages.length, row: group.row, body: group.body };
   S.runs[c.id] = run;
+  local('/awake', { on: true }).catch(() => {});   // the Mac does not doze off or pause the app while it works
   stick = true;
   renderChatList(); renderMessages();
   let produced = false;
   try {
     if (run.prefs.skills) { await loadSkills(); run.skills = [...S.skills]; }   // pick up skills edited in Finder
     const maxRounds = S.cfg.max_rounds ?? 50;
+    const canContinue = run.prefs.files && !run.prefs.telegram && (c._chain || 1) < CONTINUE_CHAIN;
+    const ctxMax = info(run.prefs.model).model_context_length;
+    const limit = ctxMax ? Math.min(CONTINUE_AT, ctxMax / 2) : CONTINUE_AT;
     for (let round = 0; round <= maxRounds; round++) {
-      run.tools = round < maxRounds ? activeTools(run.prefs) : [];
+      run.tools = round < maxRounds ? [...activeTools(run.prefs), ...(canContinue ? [CONTINUE_TOOL] : [])] : [];
       const m = await streamOnce(c, run, run.tools);
+      if (round === maxRounds && !m._aborted && !m._error) m._error = t('err.rounds', { n: maxRounds });   // made to stop
       c.messages.push(m); produced = true; save();
       if (!m.tool_calls?.length || run.abort.signal.aborted) break;
       const results = await Promise.all(m.tool_calls.map(tc => runTool(tc, run)));
+      const used = (m._stats?.prompt_tokens || 0) + (m._stats?.completion_tokens || 0);
+      if (canContinue && !run.continueNoted && used > limit) {   // at the end, so the server's cache of the rest still holds
+        run.continueNoted = true;
+        const last = results.filter(r => r.role === 'tool').pop();
+        if (last) last.content += `\n\n[Note from the app: this conversation is already ${used} tokens long, so it gets slower `
+          + 'and details are easier to lose. If your progress is saved in workspace files and the work is not finished, '
+          + 'call continue_in_new_chat now with the message that makes a new chat carry on from those files. If you are '
+          + 'about to finish, just finish.]';
+      }
       c.messages.push(...withLooks(results)); save();
-      if (run.abort.signal.aborted) break;
+      if (run.abort.signal.aborted || run.continueWith) break;
     }
+    if (run.continueWith) c.messages.push({ role: 'assistant', content: t('msg.continued'), _model: run.prefs.model });
   } catch (e) {
     if (!produced) throw e;
     c.messages.push({ role: 'assistant', content: '', _model: run.prefs.model, _error: e.message });
   } finally {
     delete S.runs[c.id];
+    if (!Object.keys(S.runs).length) local('/awake', { on: false }).catch(() => {});
     c.updated = Date.now();
     save(); renderChatList();
     if (S.currentId === c.id || S.currentId === null) renderMessages();
     else toast(t('toast.taskDone', { title: c.title }), 'ok');
+    const end = c.messages[c.messages.length - 1];
+    if (end?._error && !run.abort.signal.aborted && !run.prefs.telegram) {   // stopped without finishing: say it loud
+      toast(t('toast.stoppedBad', { title: c.title }), 'err');
+      local('/notify', { title: t('toast.stoppedBad', { title: c.title }), text: end._error }).catch(() => {});
+    }
     refreshModels().catch(() => {});
     if (run.prefs.skills) loadSkills();
+  }
+  if (run.continueWith && !run.abort.signal.aborted) {   // the same work goes on in a new chat
+    const chain = (c._chain || 1) + 1;
+    const c2 = { id: uid(), title: `${c.title.replace(/ · \d+$/, '')} · ${chain}`, created: Date.now(), updated: Date.now(),
+      messages: [{ role: 'user', content: run.continueWith }], _chain: chain };
+    S.chats.push(c2);
+    if (S.currentId === c.id) S.currentId = c2.id;
+    save();
+    return runTurn(c2, run.prefs);
   }
   return c.messages[c.messages.length - 1];
 }
@@ -1418,7 +1496,7 @@ async function streamOnce(c, run, tools) {
 
   const reader = resp.body.getReader();
   const dec = new TextDecoder();
-  let buf = '', calls = {}, first = false;
+  let buf = '', calls = {}, first = false, finish = null;
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -1442,6 +1520,7 @@ async function streamOnce(c, run, tools) {
         }
         for (const ch of ev.choices || []) {
           const d = ch.delta || {};
+          if (ch.finish_reason) finish = ch.finish_reason;
           if ((d.reasoning_content || d.content || d.tool_calls) && !first) { first = true; tFirst = performance.now(); status.remove(); }
           if (d.reasoning_content) {
             m._thinking = (m._thinking || '') + d.reasoning_content;
@@ -1482,6 +1561,12 @@ async function streamOnce(c, run, tools) {
   if (refused) {   // Claude declined: the partial answer is discarded
     m.content = ''; m._thinking = ''; calls = {}; delete m._anthropic;
     m._error = t('err.refusal', { category: refused });
+  }
+  if (!m._aborted && !m._error) {
+    if (finish === 'length') {   // the reply limit cut it: a half-written tool call cannot run
+      calls = {};
+      m._error = t(m.content.trim() ? 'err.cutAnswer' : 'err.cutThinking', { n: fmtNum(m._stats?.completion_tokens || 0) });
+    } else if (!m.content.trim() && !Object.keys(calls).length) m._error = t('err.empty');
   }
   // Cloud APIs do not report speed: measure it here.
   if (m._stats && m._stats.generation_tokens_per_second == null && tFirst) {
@@ -1535,6 +1620,10 @@ async function runTool(tc, run) {
     else if (isFileTool(name)) content = (await local('/files', { root: run.prefs.workspace, name, args })).result;
     else if (isSkillTool(name)) content = (await local('/skills/run', { root: run.prefs.skillsDir, name, args })).result;
     else if (name === 'delegate_task') content = await runWorker(args, run, el);
+    else if (name === 'continue_in_new_chat') {
+      run.continueWith = String(args.message || '').trim();
+      content = run.continueWith ? 'OK: a new chat starts with your message as soon as this one ends.' : 'Error: the message is empty.';
+    }
     else if (isImageTool(name)) content = (await local('/images/run', { root: run.prefs.workspace, args })).result;
     else if (isFinanceTool(name)) content = (await local('/quotes/run', { name, root: run.prefs.workspace, args })).result;
     else if (isCalcTool(name)) content = (await local('/calc/run', { args })).result;
@@ -1543,13 +1632,19 @@ async function runTool(tc, run) {
       content = r.result; image = r.image; pollBrowser();
     }
     else if (isChartTool(name)) content = (await local('/charts/run', { root: run.prefs.workspace, args })).result;
+    else if (isAnimationTool(name)) {
+      const r = await local('/animation/run', { name, root: run.prefs.workspace, args });
+      content = r.result;
+      const m = info(run.prefs.model);
+      if (r.image && (m.model_type === 'vlm' || m.vision)) image = r.image;   // the model looks at its frames
+    }
     else if (isDecisionTool(name)) {
       content = (await local('/decisions/run', { name, root: run.prefs.workspace, args, model: run.prefs.decisionModel || null,
         noLoad: !!run.prefs.fromTask, lang: document.documentElement.lang })).result;
       pollDecideJobs();   // a background job may have started
     }   // a scheduled task never loads a model on the server
     else if (isVideoTool(name)) content = (await local('/videos/run', { name, root: run.prefs.workspace, args })).result;
-    else if (isCardTool(name)) content = (await local('/cards/run', { root: run.prefs.workspace, args, lang: document.documentElement.lang })).result;
+    else if (isCardTool(name)) content = (await local('/cards/run', { name, root: run.prefs.workspace, args, lang: document.documentElement.lang })).result;
     else if (isNotebookTool(name)) content = (await local('/notebooks/run', { root: run.prefs.workspace, lang: document.documentElement.lang, model: run.prefs.model, name, args })).result;
     else {
       const route = run.prefs.web ? WEB_ROUTES[name] : null;
@@ -1565,7 +1660,16 @@ async function runTool(tc, run) {
       const text = await r.text();
       if (!r.ok) content = `Error: ${errMessage(text, r.status)}`;
       else if (route) content = text;
-      else { const d = JSON.parse(text); content = toolText(d.content ?? d); }
+      else {
+        const d = JSON.parse(text);
+        content = toolText(d.content ?? d);
+        // an MCP tool can answer with pages of text (a memory search gave 30,000 characters): keep the start
+        if (content.length > MCP_MAX)
+          content = content.slice(0, MCP_MAX) + `\n… (cut: ${content.length} characters in total. Ask for fewer or shorter results if you need more.)`;
+      }
+      // oMLX reads web pages only: a PDF (results, reports, filings) is downloaded and read here
+      if (name === 'fetch_url' && args.url && /Content type '[^']*pdf/i.test(content))
+        content = (await local('/fetch-pdf', { root: run.prefs.workspace, url: args.url })).result;
     }
   } catch (e) {
     content = `Error: ${e.name === 'TimeoutError' ? 'the tool took longer than 120 s' : e.name === 'AbortError' ? 'cancelled' : e.message}`;
@@ -1582,7 +1686,7 @@ async function runTool(tc, run) {
 function withLooks(results) {
   const shots = results.filter(r => r._image).map(r => { const url = r._image; delete r._image; return url; });
   if (!shots.length) return results;
-  return [...results, { role: 'user', _look: true, content: [{ type: 'text', text: '(Screenshot from browser_look.)' },
+  return [...results, { role: 'user', _look: true, content: [{ type: 'text', text: '(Image from the tool above: a screenshot or frames of a video.)' },
     ...shots.map(url => ({ type: 'image_url', image_url: { url } }))] }];
 }
 
@@ -1854,6 +1958,7 @@ async function openNotebooks() {
   $('#nbList').onchange = async e => {   // the notebook's voice
     if (!e.target.classList.contains('nb-voice')) return;
     const name = e.target.closest('[data-nb]').dataset.nb;
+    e.target.blur();   // chosen: the list may be drawn again
     await local('/notebooks/voice', { ...nbArgs(), name, voice: e.target.value }).catch(err => toast(err.message, 'err'));
     loadNotebooks();
   };
@@ -1867,8 +1972,8 @@ async function loadNotebooks(first) {
   if (!d || S.modal !== 'notebooks') return;
   NB.data = d.notebooks;
   if (first)   // sources dropped in the folder from the Finder: index them
-    for (const b of NB.data) if (b.sources.some(s => !s.indexed && !s.error) && b.job?.state !== 'indexing')
-      local('/notebooks/index', { ...nbArgs(), name: b.name }).catch(() => {});
+    for (const b of NB.data) if (b.sources.some(s => !s.indexed && !s.error) && b.job?.state !== 'indexing' && !b.paused)
+      local('/notebooks/index', { ...nbArgs(), name: b.name, auto: true }).catch(() => {});
   // while the user is typing or choosing in the list, do not redraw it under their hands
   if (!$('#nbList')?.contains(document.activeElement) || !/^(INPUT|SELECT)$/.test(document.activeElement.tagName)) renderNotebooks();
   clearTimeout(NB.timer);
@@ -1880,48 +1985,72 @@ const nbVoiceLabel = v => v.label === 'qwen.chosen' ? t('nb.vChosen') : v.label 
   : v.label === 'kokoro' ? `${v.name} · Kokoro (${t('nb.vServer')})` : `${v.name} · ${t('nb.vMac')}`;
 const nbTime = s => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min` : `${Math.max(1, Math.round(s / 60))} min`;
 
-function nbBook(s) {   // a source's audiobook: start, progress, stop, continue
-  const k = s.book, pct = k?.total ? Math.floor(100 * k.done / k.total) : 0;
-  if (k && ['running', 'waiting'].includes(k.state))
-    return `<div class="toolbar" style="margin:4px 0 0 18px">${icon('loader-2', 'spin')}
-      <span class="muted-txt">${k.state === 'waiting' ? t('nb.bookWaiting') : t('nb.bookRunning', { pct, left: k.eta ? nbTime(k.eta) : '…' })}</span>
-      <button class="btn btn-small" data-a="bookstop" data-s="${esc(s.name)}">${icon('square')} ${t('nb.bookStop')}</button></div>`;
-  const err = k?.error ? `<span class="muted-txt">⚠️ ${esc(k.error)}</span>` : '';
-  const label = k?.state === 'paused' ? t('nb.bookResume', { pct }) : t('nb.book');
-  return s.indexed ? `<div class="toolbar" style="margin:4px 0 0 18px"><button class="btn btn-small" data-a="book" data-s="${esc(s.name)}">${icon('headphones')} ${label}</button> ${err}</div>` : '';
+function nbBooks(b) {   // audiobooks being made or stopped halfway
+  return b.sources.filter(s => s.book).map(s => {
+    const k = s.book, raw = k.total ? 100 * k.done / k.total : 0;
+    const pct = `${(raw < 10 ? Math.floor(raw * 10) / 10 : Math.floor(raw)).toLocaleString()} % · ${k.done.toLocaleString()}/${k.total.toLocaleString()}`;
+    const what = k.state === 'waiting' ? t('nb.bookWaiting') : k.state === 'running' && k.total && k.done >= k.total ? t('nb.bookEncoding')
+      : k.state === 'running' ? t('nb.bookRunning', { pct, left: k.eta ? nbTime(k.eta) : '…' })
+      : k.state === 'paused' ? t('nb.bookPaused', { pct }) : `⚠️ ${esc(k.error || '')}`;
+    const btn = ['running', 'waiting'].includes(k.state)
+      ? `<button class="btn btn-small" data-a="bookstop" data-s="${esc(s.name)}">${icon('square')} ${t('nb.bookStop')}</button>`
+      : `<button class="btn btn-small" data-a="book" data-s="${esc(s.name)}">${icon('play')} ${t('nb.bookContinue')}</button>`;
+    return `<div class="toolbar nb-row">${['running', 'waiting'].includes(k.state) ? icon('loader-2', 'spin') : icon('headphones')}
+      <span class="nb-name">${esc(s.name)}</span><span class="muted-txt">${what}</span>${btn}</div>`;
+  }).join('');
 }
+
+const nbSize = n => n >= 1e6 ? `${(n / 1e6).toLocaleString(undefined, { maximumFractionDigits: 1 })} MB` : `${Math.ceil(n / 1e3)} KB`;
 
 function renderNotebooks() {
   const el = $('#nbList');
   if (!el) return;
   const open = new Set([...el.querySelectorAll('details[open]')].map(d => d.dataset.k));   // keep what was unfolded
   const typed = Object.fromEntries([...el.querySelectorAll('[data-nb]')].map(c => [c.dataset.nb, $('.nb-url', c)?.value || '']));
+  const picked = Object.fromEntries([...el.querySelectorAll('[data-nb]')].map(c => [c.dataset.nb, $('.nb-src', c)?.value || '']));
   el.innerHTML = NB.data.length ? NB.data.map(b => {
-    const job = b.job?.state === 'indexing' ? `${icon('loader-2', 'spin')} ${t('nb.indexing', { done: b.job.done, total: b.job.total, name: b.job.current || '' })}` : '';
-    const busy = NB.busy[b.name] ? `${icon('loader-2', 'spin')} ${esc(NB.busy[b.name])}` : '';
-    return `<div class="job" data-nb="${esc(b.name)}"><div class="job-head">${icon('book-open')}<span class="t">${esc(b.name)}</span>
-        <span class="muted-txt">${t('nb.sources', { n: b.sources.length })}</span></div>
-      ${job || busy ? `<div class="muted-txt" style="font-size:12px">${busy || job}</div>` : ''}
-      <div class="toolbar" style="margin:6px 0">${icon('audio-lines')}
-        <select class="field nb-voice" style="flex:1"><option value="">${t('nb.vApp')}</option>
+    const ready = b.sources.filter(s => s.indexed);
+    const status = NB.busy[b.name] ? `${icon('loader-2', 'spin')} ${esc(NB.busy[b.name])}`
+      : b.job?.state === 'indexing' ? `${icon('loader-2', 'spin')} ${t('nb.indexing', { done: b.job.done, total: b.job.total, name: b.job.current || '' })}`
+      : b.paused ? `${icon('pause')} ${t('nb.pausedNote')}` : '';
+    return `<div class="job" data-nb="${esc(b.name)}">
+      <div class="job-head">${icon('book-open')}<span class="t">${esc(b.name)}</span>
+        <button class="btn btn-small" data-a="open" title="${t('nb.openFolder')}">${icon('folder-open')}</button>
+        <button class="btn btn-small" data-a="delnb" title="${t('nb.deleteNb')}">${icon('trash-2')}</button></div>
+      ${status ? `<div class="muted-txt nb-status">${status}</div>` : ''}
+
+      <div class="nb-sec"><div class="nb-h">${t('nb.secSources')}</div>
+        ${b.sources.map(s => `<details data-k="${esc(b.name + '/' + s.name)}" ${open.has(b.name + '/' + s.name) ? 'open' : ''}>
+          <summary class="nb-row" title="${t('nb.seeSummary')}">${icon('chevron-right', 'chev')}<span class="dot ${s.indexed ? 'on' : ''}"></span><span class="nb-name">${esc(s.name)}</span>
+            <span class="muted-txt">${s.error ? `⚠️ ${esc(s.error)}` : s.indexed ? t(s.passages === 1 ? 'nb.passage1' : 'nb.passages', { n: s.passages }) : t('nb.pending')}</span>
+            <button class="btn btn-small" data-a="delsrc" data-s="${esc(s.name)}" style="padding:2px 6px" title="${t('nb.deleteSrc')}">${icon('trash-2')}</button></summary>
+          <div class="muted-txt nb-summary">${esc(s.summary || t('nb.noSummary'))}</div></details>`).join('') || `<div class="muted-txt">${t('nb.noSources')}</div>`}
+        <div class="toolbar nb-add"><button class="btn btn-small" data-a="files">${icon('file-plus')} ${t('nb.addFiles')}</button>
+          <input class="field nb-url" placeholder="${t('nb.urlPh')}" value="${esc(typed[b.name] || '')}">
+          <button class="btn btn-small" data-a="url">${icon('globe')} ${t('nb.addUrl')}</button></div></div>
+
+      <div class="nb-sec"><div class="nb-h">${t('nb.secAsk')}</div>
+        <div class="toolbar nb-row"><button class="btn btn-small btn-accent" data-a="ask" ${ready.length ? '' : 'disabled'}>${icon('message-circle')} ${t('nb.ask')}</button>
+          <small class="muted-txt">${ready.length ? t('nb.askHint', { name: esc(b.name) }) : t('nb.askWait')}</small></div></div>
+
+      <div class="nb-sec"><div class="nb-h">${t('nb.secBook')}</div>
+        <div class="toolbar nb-row"><select class="field nb-voice"><option value="">${t('nb.vApp')}</option>
           ${NB.voices.map(v => `<option value="${esc(v.id)}" ${v.id === b.voice ? 'selected' : ''}>${esc(nbVoiceLabel(v))}</option>`).join('')}
           ${b.voice && !NB.voices.some(v => v.id === b.voice) ? `<option value="${esc(b.voice)}" selected>${esc(b.voice)}</option>` : ''}</select>
-        <button class="btn btn-small" data-a="try" ${b.voice ? '' : 'disabled'}>${icon('play')} ${t('nb.vTry')}</button></div>
-      ${b.sources.map(s => `<details data-k="${esc(b.name + '/' + s.name)}" style="font-size:13px" ${open.has(b.name + '/' + s.name) ? 'open' : ''}><summary><span class="dot ${s.indexed ? 'on' : ''}"></span> ${esc(s.name)}
-          <span class="muted-txt">${s.error ? `⚠️ ${esc(s.error)}` : s.indexed ? t('nb.passages', { n: s.passages }) + (s.words ? ' · ' + t('nb.wordsOnly') : '') : t('nb.pending')}</span></summary>
-          <div class="muted-txt" style="white-space:pre-wrap;margin:6px 0 6px 18px">${esc(s.summary || t('nb.noSummary'))}</div></details>
-          ${nbBook(s)}`).join('')}
-      ${b.audio.map(a => /\(audiolibro\)/.test(a)
-        ? `<div class="toolbar" style="margin:4px 0"><button class="btn btn-small" data-a="openaudio" data-f="${esc(a)}" title="${t('nb.openPlayer')}">${icon('headphones')} ${esc(a)}</button></div>`
-        : `<div class="toolbar" style="margin:4px 0"><button class="btn btn-small" data-a="play" data-f="${esc(a)}">${icon(NB.audio?.file === a ? 'square' : 'play')} ${esc(a)}</button></div>`).join('')}
-      <div class="toolbar" style="margin:6px 0 0"><input class="field nb-url" placeholder="${t('nb.urlPh')}" style="flex:1" value="${esc(typed[b.name] || '')}">
-        <button class="btn btn-small" data-a="url">${icon('globe')} ${t('nb.addUrl')}</button></div>
-      <div class="job-actions">
-        <button class="btn btn-small" data-a="files">${icon('file-plus')} ${t('nb.addFiles')}</button>
-        <button class="btn btn-small btn-accent" data-a="ask">${icon('message-circle')} ${t('nb.ask')}</button>
-        <button class="btn btn-small" data-a="audio">${icon('audio-lines')} ${t('nb.audio')}</button>
-        <button class="btn btn-small" data-a="open">${icon('folder-open')} ${t('common.open')}</button>
-        <button class="btn btn-small" data-a="index" title="${t('nb.refreshHint')}">${icon('refresh-cw')}</button></div></div>`;
+          <button class="btn btn-small" data-a="try">${icon('play')} ${t('nb.vTry')}</button></div>
+        ${ready.length ? `<div class="toolbar nb-row"><select class="field nb-src">${ready.map(s => `<option value="${esc(s.name)}" ${picked[b.name] === s.name ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+          <button class="btn btn-small" data-a="book">${icon('headphones')} ${t('nb.book')}</button></div>` : ''}
+        ${nbBooks(b)}
+        ${b.audio.map(a => /\(audiolibro\)/.test(a)
+          ? `<div class="toolbar nb-row"><button class="btn btn-small" data-a="openaudio" data-f="${esc(a)}" title="${t('nb.openPlayer')}">${icon('headphones')} ${esc(a)}</button>${nbCopyBtn(a)}</div>`
+          : `<div class="toolbar nb-row"><button class="btn btn-small" data-a="play" data-f="${esc(a)}">${icon(NB.audio?.file === a ? 'square' : 'play')} ${esc(a)}</button>${nbCopyBtn(a)}</div>`).join('')}</div>
+
+      <div class="nb-sec"><div class="nb-h">${t('nb.secIndex')}</div>
+        <div class="toolbar nb-row"><small class="muted-txt" style="flex:1">${b.paused ? t('nb.indexDeleted')
+          : b.passages ? t('nb.indexInfo', { n: b.passages, size: nbSize(b.size), how: t(b.vectors ? 'nb.indexHybrid' : 'nb.indexWords') }) : t('nb.indexEmpty')}</small>
+          <button class="btn btn-small" data-a="index" title="${t('nb.refreshHint')}">${icon('refresh-cw')} ${t(b.paused ? 'nb.indexAgain' : 'nb.reindex')}</button>
+          ${b.passages ? `<button class="btn btn-small" data-a="clear">${icon('trash-2')} ${t('nb.clearIndex')}</button>` : ''}</div></div>
+    </div>`;
   }).join('') : `<div class="empty-list">${t('nb.none')}</div>`;
   icons();
 }
@@ -1929,11 +2058,16 @@ function renderNotebooks() {
 async function nbAction(e) {
   const btn = e.target.closest('button[data-a]');
   if (!btn) return;
+  e.preventDefault();   // a button inside a source's line must not fold it open
   const card = btn.closest('[data-nb]'), name = card.dataset.nb, b = NB.data.find(x => x.name === name);
   const act = btn.dataset.a;
+  const call = async (path, body) => { await local(path, { ...nbArgs(), name, ...body }).catch(err => toast(err.message, 'err')); return loadNotebooks(); };
   if (act === 'files') { NB.target = name; $('#nbFiles').click(); return; }
   if (act === 'open') return local('/open-folder', { path: `${S.prefs.workspace}/${b.path}` });
-  if (act === 'index') { await local('/notebooks/index', { ...nbArgs(), name }).catch(err => toast(err.message, 'err')); return loadNotebooks(); }
+  if (act === 'index') return call('/notebooks/index', {});
+  if (act === 'clear') return confirm(t('nb.confirmClear', { name })) && call('/notebooks/clear', {});
+  if (act === 'delsrc') return confirm(t('nb.confirmDelSrc', { name: btn.dataset.s })) && call('/notebooks/remove', { source: btn.dataset.s });
+  if (act === 'delnb') return confirm(t('nb.confirmDelNb', { name })) && call('/notebooks/delete', {});
   if (act === 'ask') {
     closeModal();
     if (!S.prefs.files) { S.prefs.files = true; save(); renderAll(); }   // the notebook tools come with the workspace
@@ -1942,42 +2076,47 @@ async function nbAction(e) {
     return;
   }
   if (act === 'play') return nbPlay(name, btn.dataset.f);
+  if (act === 'copyaudio') return fetch(`/local/notebooks/audio?root=${encodeURIComponent(S.prefs.workspace || '')}&lang=${document.documentElement.lang}&name=${encodeURIComponent(name)}&file=${encodeURIComponent(btn.dataset.f)}&copy=1`)
+    .then(r => r.json()).catch(() => ({})).then(r => toast(t(r.ok ? 'common.fileCopied' : 'common.fileNotCopied'), r.ok ? 'ok' : 'err'));
   if (act === 'openaudio') return fetch(`/local/notebooks/audio?root=${encodeURIComponent(S.prefs.workspace || '')}&lang=${document.documentElement.lang}&name=${encodeURIComponent(name)}&file=${encodeURIComponent(btn.dataset.f)}&open=1`);
-  if (act === 'try') return nbTry(name, b.voice, btn);
+  if (act === 'try') return nbTry($('.nb-voice', card).value, btn);   // what is chosen in the list now
   if (act === 'book' || act === 'bookstop') {
+    const source = btn.dataset.s || $('.nb-src', card)?.value;
     if (act === 'book' && !b.voice) return toast(t('nb.vFirst'), 'err');
-    await local('/notebooks/book', { ...nbArgs(), name, source: btn.dataset.s, stop: act === 'bookstop' }).catch(err => toast(err.message, 'err'));
-    return loadNotebooks();
+    return call('/notebooks/book', { source, stop: act === 'bookstop' });
   }
-  if (NB.busy[name]) return;
-  const run = async (label, args) => {
-    NB.busy[name] = label; renderNotebooks();
+  if (act === 'url' && !NB.busy[name]) {
+    const url = $('.nb-url', card).value.trim();
+    if (!url) return;
+    NB.busy[name] = t('nb.adding'); renderNotebooks();
     try {
-      const { result } = await local('/notebooks/run', { ...nbArgs(), name: args.name, args: args.args });
-      toast(result.replace(/\s*\(workspace file: .+?\)/, ''), result.startsWith('Error') ? 'err' : 'ok');
+      const { result } = await local('/notebooks/run', { ...nbArgs(), name: 'notebook_add', args: { notebook: name, url } });
+      toast(result, result.startsWith('Error') ? 'err' : 'ok');
+      if (!result.startsWith('Error')) $('.nb-url', card).value = '';
     } catch (err) { toast(err.message, 'err'); }
     delete NB.busy[name]; loadNotebooks();
-  };
-  if (act === 'url') {
-    const url = $('.nb-url', card).value.trim();
-    if (url) run(t('nb.adding'), { name: 'notebook_add', args: { notebook: name, url } });
   }
-  if (act === 'audio') run(t('nb.making'), { name: 'notebook_audio', args: { notebook: name } });
 }
 
-async function nbTry(name, voice, btn) {   // a sentence in the notebook's voice
+async function nbTry(voice, btn) {   // a sentence in the voice chosen in the list (the app's voice if none)
+  const label = btn.innerHTML;
   btn.disabled = true;
+  btn.innerHTML = `${icon('loader-2', 'spin')} ${t('nb.vMaking')}`; icons();
   try {
-    const r = await fetch('/local/notebooks/sample', { method: 'POST', body: JSON.stringify({ ...nbArgs(), voice }) });
+    const r = voice ? await fetch('/local/notebooks/sample', { method: 'POST', body: JSON.stringify({ ...nbArgs(), voice }) })
+      : await fetch(`/local/tts/sample?lang=${document.documentElement.lang}`);
     if (!r.ok) throw new Error(errMessage(await r.text(), r.status));
     if (NB.audio) { NB.audio.el.pause(); URL.revokeObjectURL(NB.audio.url); NB.audio = null; }
     const url = URL.createObjectURL(await r.blob()), el = new Audio(url);
     NB.audio = { file: null, url, el };
     el.onended = () => URL.revokeObjectURL(url);
-    el.play();
+    await el.play();
   } catch (e) { toast(e.message, 'err'); }
   btn.disabled = false;
+  btn.innerHTML = label; icons();
 }
+
+const nbCopyBtn = a => `<button class="btn btn-small" data-a="copyaudio" data-f="${esc(a)}" title="${t('common.copyAudio')}">${icon('copy')}</button>`;
 
 async function nbPlay(name, file) {
   const again = NB.audio?.file === file;
@@ -2549,7 +2688,7 @@ async function tgHandle(m) {
   const made = c.messages.slice(start);
   const photos = made.filter(x => x.role === 'tool' && typeof x.content === 'string')
     .map(x => x.content.match(/\(full path: (.+?\.(?:png|jpe?g))\)/i)?.[1]).filter(Boolean);
-  const docs = made.flatMap(x => x.tool_calls || []).filter(tc => ['write_file', 'show_file'].includes(tc.function.name))
+  const docs = made.flatMap(x => x.tool_calls || []).filter(tc => ['write_file', 'edit_file', 'show_file'].includes(tc.function.name))
     .map(tc => { try { return JSON.parse(tc.function.arguments).path; } catch { return null; } }).filter(Boolean)
     .concat(made.filter(x => x.role === 'tool' && typeof x.content === 'string')
       .map(x => x.content.match(/\(workspace file: (.+?)\)/)?.[1] || x.content.match(/^Downloaded ".*" \(.*\) to (.+?)(?: \(ffmpeg|\. show_file)/)?.[1])

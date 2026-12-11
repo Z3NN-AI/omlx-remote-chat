@@ -17,6 +17,7 @@ The UI opens in a native macOS window (pywebview). Every /api and /local request
 the per-launch token, so other web pages cannot talk to this local server.
 """
 import json
+import re
 import mimetypes
 import os
 import secrets
@@ -39,6 +40,9 @@ import audiobooks
 import notebooks
 import photos
 import cards
+import datacard
+import animation
+import subtitles
 import charts
 import images
 import providers
@@ -102,6 +106,37 @@ def load_config():
     providers.forget("apple")
 
 
+FM_URL = "http://127.0.0.1:1976"
+_fm_lock = threading.Lock()
+
+
+def start_fm():
+    """Apple's models answer only while `fm serve` runs (macOS has `fm`): start it when the app opens and again
+    whenever Apple's model is needed and it is not running; stop it on quitting. Not when Settings point to
+    another address. True if it is running."""
+    fm = shutil.which("fm")
+    if not fm or (cfg.get("apple_url") or FM_URL).rstrip("/") != FM_URL:
+        return False
+    with _fm_lock:
+        try:
+            httpx.get(f"{FM_URL}/health", timeout=1)
+            return True   # already running (by the app or by hand)
+        except httpx.HTTPError:
+            pass
+        proc = subprocess.Popen([fm, "serve", "--port", "1976"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        import atexit
+        atexit.register(proc.terminate)
+        for _ in range(50):   # it is ready in ~0.2 s
+            try:
+                httpx.get(f"{FM_URL}/health", timeout=1)
+                break
+            except httpx.HTTPError:
+                time.sleep(0.1)
+        providers.forget("apple")
+        return proc.poll() is None
+
+
 def make_client(url, key):
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     return httpx.Client(base_url=url.rstrip("/"), headers=headers, timeout=httpx.Timeout(30.0, read=900.0))
@@ -136,7 +171,7 @@ def public_config():
         "file_tools": workspace.TOOLS, "skill_tools": skills.TOOLS, "languages": languages(),
         "images": images.available(), "image_tools": images.TOOLS, "quote_tools": quotes.TOOLS,
         "history_tools": quotes.HISTORY_TOOLS, "calc_tools": calc.TOOLS,
-        "chart_tools": charts.TOOLS, "show_tools": browser.SHOW_TOOLS, "card_tools": cards.TOOLS, "notebook_tools": notebooks.TOOLS,
+        "chart_tools": charts.TOOLS, "show_tools": browser.SHOW_TOOLS, "card_tools": cards.TOOLS, "datacard_tools": datacard.TOOLS, "animation_tools": animation.TOOLS + subtitles.TOOLS, "notebook_tools": notebooks.TOOLS,
         "video_tools": videos.TOOLS, "decision_tools": (decisions.TOOLS + (decisions.PHOTO_TOOLS if photos.available() else [])) if omlx else [], "asr_tools": asr.TOOLS if asr.available() else [], "tts": tts.available(), "mic": asr.mic_available(),
         "telegram": {"has_token": bool(cfg.get("telegram_token")), "users": cfg.get("telegram_users") or [],
                      "groups": bool(cfg.get("telegram_groups"))},
@@ -186,6 +221,8 @@ def cloud_models(refresh=False):
 
     def fetch(p, k):
         try:
+            if p == "apple":
+                start_fm()   # not running (closed, crashed): start it again
             models.extend(providers.list_models(p, k, refresh))
         except Exception as e:
             errors[p] = providers._short(e)
@@ -317,6 +354,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/local/images/run" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": images.run(req.get("root"), req.get("args") or {})})
+        if path == "/local/awake" and method == "POST":   # a chat starts or stops working
+            keep_awake(bool(self.json_body().get("on")))
+            return self.send_json({"ok": True})
         if path == "/local/notify" and method == "POST":  # a macOS notification (scheduled tasks)
             req = self.json_body()
             notify(req.get("title"), req.get("text"))
@@ -344,6 +384,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"result": videos.run(req.get("name"), req.get("root"), req.get("args") or {})})
         if path == "/local/cards/run" and method == "POST":
             req = self.json_body()
+            if req.get("name") == "data_card":   # figures the model has, as a card image
+                try:
+                    result = datacard.run(req.get("root"), req.get("args") or {}, req.get("lang") or "en")
+                except Exception as e:   # noqa: BLE001 - shown to the model
+                    result = f"Error: the card could not be made ({e})."
+                return self.send_json({"result": result})
             return self.send_json({"result": cards.run(req.get("root"), req.get("args") or {}, req.get("lang") or "en")})
         if path.startswith("/local/notebooks"):   # notebooks of sources (NotebookLM-style)
             req = self.json_body() if method == "POST" else q
@@ -358,7 +404,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"name": notebooks.upload(root, lang, req.get("name"), req.get("filename"),
                                                                     req.get("data"))})
                 if path == "/local/notebooks/index" and method == "POST":
-                    notebooks.index(notebooks._notebook(root, lang, req.get("name")), lang)
+                    notebooks.index(notebooks._notebook(root, lang, req.get("name")), lang, auto=bool(req.get("auto")))
+                    return self.send_json({"ok": True})
+                if path == "/local/notebooks/remove" and method == "POST":   # one source, to the Trash
+                    notebooks.remove_source(root, lang, req.get("name"), req.get("source"))
+                    return self.send_json({"ok": True})
+                if path == "/local/notebooks/clear" and method == "POST":    # passages and vectors
+                    notebooks.clear_index(root, lang, req.get("name"))
+                    return self.send_json({"ok": True})
+                if path == "/local/notebooks/delete" and method == "POST":   # the whole notebook, to the Trash
+                    notebooks.delete_notebook(root, lang, req.get("name"))
                     return self.send_json({"ok": True})
                 if path == "/local/notebooks/voices":
                     return self.send_json({"voices": audiobooks.voices(lang)})
@@ -375,6 +430,8 @@ class Handler(BaseHTTPRequestHandler):
                     f = notebooks._notebook(root, lang, req.get("name")) / Path(req.get("file") or "").name
                     if f.suffix not in (".m4a", ".wav") or not f.is_file():
                         return self.send_json({"error": {"message": "no such audio"}}, 404)
+                    if req.get("copy"):   # the file to the clipboard, to paste it in Telegram, Mail, a folder…
+                        return self.send_json({"ok": browser.copy_file(f)})
                     if req.get("open"):   # a long audiobook: in the Mac's player (QuickTime, Books…), with its chapters
                         subprocess.run(["open", str(f)])
                         return self.send_json({"ok": True})
@@ -477,15 +534,48 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"result": calc.run(self.json_body().get("args") or {})})
         if path == "/local/image":  # show an image the model created (image files only)
             p = Path(q.get("path", ""))
-            if not p.is_absolute() or p.suffix.lower() not in images.IMAGE_EXT or not p.is_file():
+            if not p.is_absolute() or p.suffix.lower() not in images.IMAGE_EXT | {".mp4"} or not p.is_file():
                 return self.send_json({"error": {"message": "not found"}}, 404)
             data = p.read_bytes()
+            rng = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
+            if rng and p.suffix.lower() == ".mp4":   # a video asks for its bytes in pieces
+                start = int(rng.group(1) or 0)
+                end = min(int(rng.group(2) or len(data) - 1), len(data) - 1)
+                self.send_response(206)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+                self.send_header("Content-Length", str(end - start + 1))
+                self.end_headers()
+                self.wfile.write(data[start:end + 1])
+                return None
             self.send_response(200)
+            if p.suffix.lower() == ".mp4":
+                self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Type", mimetypes.guess_type(p.name)[0] or "application/octet-stream")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
             return None
+        if path == "/local/fetch-pdf" and method == "POST":   # fetch_url met a PDF: read it here
+            req = self.json_body()
+            try:
+                return self.send_json({"result": workspace.fetch_pdf(req.get("root"), str(req.get("url") or ""))})
+            except Exception as e:   # noqa: BLE001 - shown to the model
+                return self.send_json({"result": f"Error: the PDF could not be read ({e})."})
+        if path == "/local/animation/run" and method == "POST":   # an HTML animation recorded as MP4, or subtitles
+            req = self.json_body()
+            try:
+                tool = subtitles if req.get("name") == "subtitle_video" else animation
+                text, sheet = tool.run(req.get("root"), req.get("args") or {})
+            except Exception as e:   # noqa: BLE001 - shown to the model
+                text, sheet = f"Error: the animation could not be recorded ({e}).", None
+            return self.send_json({"result": text, "image": sheet})
+        if path == "/local/copy-image" and method == "POST":   # an image (or a video) of the chat to the clipboard
+            p = Path(str(self.json_body().get("path") or ""))
+            ok = p.is_file() and (browser.copy_image(p) if p.suffix.lower() in browser.IMAGE_EXT
+                                  else p.suffix.lower() in browser.MEDIA_EXT and browser.copy_file(p))
+            return self.send_json({"ok": bool(ok)})
         if path == "/local/files" and method == "POST":
             req = self.json_body()
             return self.send_json({"result": workspace.run(req.get("root"), req.get("name"), req.get("args") or {})})
@@ -566,6 +656,8 @@ class Handler(BaseHTTPRequestHandler):
         if not key:
             off = provider in saved_keys()
             return self.send_json({"error": {"message": f"{provider} is switched off" if off else f"No API key for {provider}"}}, 400)
+        if provider == "apple":
+            start_fm()
         started = False
 
         def write(data):
@@ -698,6 +790,40 @@ def dock_identity():
         pass  # cosmetic only
 
 
+def no_suspend(window):
+    """macOS suspends a web page it cannot see (window covered, minimized or screen off), and the chat loop lives in the
+    page: a search left running at night stopped until someone looked at the screen. Keep it running."""
+    try:
+        from PyObjCTools import AppHelper
+        from webview.platforms.cocoa import BrowserView
+
+        def apply():
+            prefs = BrowserView.instances[window.uid].webview.configuration().preferences()
+            if prefs.respondsToSelector_("setInactiveSchedulingPolicy:"):   # macOS 14+
+                prefs.setInactiveSchedulingPolicy_(2)                        # WKInactiveSchedulingPolicyNone
+        AppHelper.callAfter(apply)
+    except Exception:
+        pass
+
+
+_awake = None   # macOS activity held while a chat works
+
+
+def keep_awake(on):
+    """While a chat works: no App Nap and no idle sleep of the Mac (the screen can still turn off)."""
+    global _awake
+    try:
+        from Foundation import NSActivityUserInitiated, NSProcessInfo
+        info = NSProcessInfo.processInfo()
+        if on and _awake is None:
+            _awake = info.beginActivityWithOptions_reason_(NSActivityUserInitiated, "A chat is working")
+        elif not on and _awake is not None:
+            info.endActivity_(_awake)
+            _awake = None
+    except Exception:
+        pass
+
+
 def notify(title, text):
     """A macOS notification (the texts go as arguments, never inside the script)."""
     subprocess.Popen(["osascript", "-e", "on run argv", "-e",
@@ -714,6 +840,7 @@ def main():
     notebooks.setup(lambda: omlx)                 # notebooks read Word files and embed on the oMLX server
     audiobooks.setup(lambda: omlx)                # Qwen3-TTS and Kokoro voices run on the oMLX server
     telegram.configure(cfg.get("telegram_token"), cfg.get("telegram_users"), cfg.get("telegram_groups"))   # the bot
+    threading.Thread(target=start_fm, daemon=True).start()   # Apple's model, e.g. the helper of a scheduled task
     global PORT
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
@@ -733,6 +860,7 @@ def main():
     window = webview.create_window(APP_NAME, url, width=1280, height=860, min_size=(820, 560),
                                    background_color="#0f1115", text_select=True)   # text can be selected and copied
     window.events.closing += _quiet_mupdf
+    window.events.shown += lambda: no_suspend(window)
     webview.start()
 
 

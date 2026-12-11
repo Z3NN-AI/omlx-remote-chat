@@ -159,9 +159,63 @@ def listing(root, lang):
                          "book": audiobooks.status(nb, f.name, m["key"]) if m.get("key") else None})
         audio = sorted((p.name for p in nb.iterdir() if p.suffix in (".m4a", ".wav") and ".part." not in p.name),
                        reverse=True)   # audio overviews and audiobooks
+        size = sum(f.stat().st_size for f in (nb / ".index").glob("*.*") if f.suffix in (".jsonl", ".npy")) \
+            if (nb / ".index").is_dir() else 0
         out.append({"name": nb.name, "path": str(nb.relative_to(_base(root, lang).parent)), "sources": srcs,
-                    "audio": audio, "job": _jobs.get(str(nb)), "voice": voice(nb)})
+                    "audio": audio, "job": _jobs.get(str(nb)), "voice": voice(nb), "paused": _paused(nb),
+                    "passages": sum(s["passages"] for s in srcs if s["indexed"]), "size": size,
+                    "vectors": any(s["indexed"] and not s["words"] for s in srcs)})
     return out
+
+
+def _paused(nb):
+    return (Path(nb) / ".index" / "paused").exists()
+
+
+def _busy(nb):
+    job = _jobs.get(str(nb))
+    if job and job["state"] == "indexing":
+        raise ValueError("wait until the notebook finishes indexing")
+
+
+def remove_source(root, lang, name, source):
+    """A source to the Trash, with its passages, vectors and any unfinished audiobook."""
+    nb = _notebook(root, lang, name)
+    _busy(nb)
+    f = nb / Path(str(source or "")).name
+    if not f.is_file():
+        raise ValueError(f"there is no source '{source}'")
+    meta = _meta(nb)
+    key = (meta.pop(f.name, None) or {}).get("key") or _key(f)
+    audiobooks.stop(nb, f.name)
+    for ext in (".jsonl", ".npy"):
+        (nb / ".index" / f"{key}{ext}").unlink(missing_ok=True)
+    for part in (nb / ".index").glob(f"audiobook-{key}.*"):
+        part.unlink()
+    _save_meta(nb, meta)
+    workspace._trash(f)
+
+
+def clear_index(root, lang, name):
+    """Delete a notebook's passages, vectors and summaries (the sources stay); it is not indexed again by itself."""
+    nb = _notebook(root, lang, name)
+    _busy(nb)
+    idx = nb / ".index"
+    for f in idx.glob("*"):
+        if f.is_file() and f.name != "voice.txt" and not f.name.startswith("audiobook-"):
+            f.unlink()
+    idx.mkdir(exist_ok=True)
+    (idx / "paused").touch()
+
+
+def delete_notebook(root, lang, name):
+    """The whole notebook folder (sources, index, audio) to the Trash."""
+    nb = _notebook(root, lang, name)
+    _busy(nb)
+    for f in nb.iterdir():
+        if f.is_file():
+            audiobooks.stop(nb, f.name)
+    workspace._trash(nb)
 
 
 def voice(nb, new=None):
@@ -327,9 +381,13 @@ def _summary(client, model, name, text, lang):
 
 
 # ---------- indexing ----------
-def index(nb, lang="es", wait=False):
-    """Bring a notebook's index up to date in the background (new, changed and removed sources)."""
+def index(nb, lang="es", wait=False, auto=False):
+    """Bring a notebook's index up to date in the background (new, changed and removed sources). `auto`: not asked
+    by the user (a look at the folder, a search), so not if the user deleted the index."""
     nb = Path(nb)
+    if auto and _paused(nb):
+        return
+    (nb / ".index" / "paused").unlink(missing_ok=True)
     job = _jobs.get(str(nb))
     if job and job["state"] == "indexing":
         job["again"] = True   # sources changed while it worked: look again at the end
@@ -395,12 +453,16 @@ def _index_once(nb, lang, job):
                     np.save(idx / f"{key}.npy", np.concatenate(vecs).astype(np.float16))
                 entry.update(passages=len(passages), words=not embedder, chars=len(text))
             entry["summary"] = old.get("summary", "") if same else ""
-            if chat and not entry["summary"]:
-                entry["summary"] = _summary(client, chat, f.name, text, lang)
         except Exception as e:   # noqa: BLE001 - kept with the source and shown
             entry["error"] = str(e)[:300]
         meta[f.name] = entry
-        _save_meta(nb, meta)
+        _save_meta(nb, meta)   # searchable now, and an audiobook can start: the summary comes after, minutes later
+        if chat and not entry.get("error") and not entry["summary"]:
+            try:
+                entry["summary"] = _summary(client, chat, f.name, text, lang)
+                _save_meta(nb, meta)
+            except Exception:   # noqa: BLE001 - no summary this time; it is tried again on the next look
+                pass
         job["done"] += 1
 
 
@@ -460,8 +522,8 @@ def search(root, lang, name, query, count=8):
     nb = _notebook(root, lang, name)
     meta = _meta(nb)
     stale = [f for f in _sources(nb) if (meta.get(f.name) or {}).get("mtime") != f.stat().st_mtime]
-    if stale:   # dropped in the folder from the Finder, or changed: index them now
-        index(nb, lang)
+    if stale and not _paused(nb):   # dropped in the folder from the Finder, or changed: index them now
+        index(nb, lang, auto=True)
     note = (f"({len(stale)} new or changed sources are being indexed now and are not in these results yet: "
             f"{', '.join(f.name for f in stale[:5])}.)") if stale else ""
     passages, vectors, tokens = _load(nb)
@@ -469,6 +531,9 @@ def search(root, lang, name, query, count=8):
         job = _jobs.get(str(nb))
         if job and job["state"] == "indexing":
             return f"The notebook '{nb.name}' is still being indexed ({job['done']}/{job['total']}); try again in a while."
+        if _paused(nb):
+            return (f"The index of the notebook '{nb.name}' was deleted by the user: it cannot be searched until they "
+                    f"index it again (Notebooks › Index).")
         return f"The notebook '{nb.name}' has no indexed sources yet."
     count = max(1, min(int(count or 8), 20))
     rank = {}

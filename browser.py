@@ -101,6 +101,30 @@ def _address(text):
     return "https://duckduckgo.com/?q=" + quote(text)
 
 
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".tiff"}
+MEDIA_EXT = {".mp4", ".mov", ".m4v", ".m4a", ".mp3", ".wav", ".aac"}
+
+
+def copy_image(path):
+    """Put an image file on the clipboard, to paste it in Mail, Notes, Telegram… True if it worked."""
+    from AppKit import NSImage, NSPasteboard
+    img = NSImage.alloc().initWithContentsOfFile_(str(path))
+    if img is None:
+        return False
+    pb = NSPasteboard.generalPasteboard()
+    pb.clearContents()
+    return bool(pb.writeObjects_([img]))
+
+
+def copy_file(path):
+    """Put a file (a video, an audio…) on the clipboard, as the Finder does: pasted in Telegram, Mail or a folder it
+    arrives as that file. True if it worked."""
+    from AppKit import NSPasteboard, NSURL
+    pb = NSPasteboard.generalPasteboard()
+    pb.clearContents()
+    return bool(pb.writeObjects_([NSURL.fileURLWithPath_(str(path))]))
+
+
 def _build():
     """Create the panel classes (needs AppKit, so only when the native window exists)."""
     import objc
@@ -136,6 +160,9 @@ def _build():
 
         def close_(self, sender):
             self.panel.hide()
+
+        def copy_(self, sender):
+            self.panel.copy_page()
 
         # navigation delegate
         def webView_didStartProvisionalNavigation_(self, wv, nav):
@@ -183,10 +210,14 @@ def _build():
             for i, (sym, sel, tip) in enumerate((("chevron.left", "back:", "Back"), ("chevron.right", "forward:", "Forward"),
                                                  ("arrow.clockwise", "reload:", "Reload"))):
                 bar.addSubview_(self._button(sym, sel, tip, 6 + i * 28, 0))
-            for i, (sym, sel, tip) in enumerate((("safari", "safari:", "Open in your browser"),
+            for i, (sym, sel, tip) in enumerate((("doc.on.doc", "copy:", "Copy as an image"),
+                                                 ("safari", "safari:", "Open in your browser"),
                                                  ("xmark", "close:", "Close"))):
-                bar.addSubview_(self._button(sym, sel, tip, WIDTH - 62 + i * 28, NSViewMinXMargin))
-            self.field = NSTextField.alloc().initWithFrame_(NSMakeRect(94, 8, WIDTH - 94 - 68, 24))
+                b = self._button(sym, sel, tip, WIDTH - 90 + i * 28, NSViewMinXMargin)
+                bar.addSubview_(b)
+                if sel == "copy:":
+                    self.copy_btn = b
+            self.field = NSTextField.alloc().initWithFrame_(NSMakeRect(94, 8, WIDTH - 94 - 96, 24))
             self.field.setAutoresizingMask_(NSViewWidthSizable)
             self.field.setBezelStyle_(1)  # rounded
             self.field.setFont_(NSFont.systemFontOfSize_(12))
@@ -256,6 +287,46 @@ def _build():
             self.loading, self.error = True, None
             self.field.setStringValue_(url)
             self.web.loadRequest_(NSURLRequest.requestWithURL_(NSURL.URLWithString_(url)))
+
+        def copy_page(self):
+            """The image shown, or the whole page (an HTML card) as an image, to the clipboard."""
+            import os
+            import threading
+            from AppKit import NSPasteboard
+            from PyObjCTools import AppHelper
+            u = self.web.URL()
+            path = u.path() if u is not None and u.isFileURL() else None
+            done = lambda ok: AppHelper.callAfter(self._flash, ok)
+            if path and os.path.splitext(path)[1].lower() in IMAGE_EXT:
+                return self._flash(copy_image(path))
+            if path and os.path.splitext(path)[1].lower() in MEDIA_EXT:
+                return self._flash(copy_file(path))
+            if path and os.path.splitext(path)[1].lower() in (".html", ".htm"):
+                import snapshot   # the whole page, not only what fits in the panel
+
+                def shoot():
+                    try:
+                        done(copy_image(snapshot.to_png(path)[0]))
+                    except Exception:   # noqa: BLE001 - shown as a failed copy
+                        done(False)
+                return threading.Thread(target=shoot, daemon=True).start()
+
+            def got(img, err):   # a web page: what is on screen
+                if img is not None:
+                    pb = NSPasteboard.generalPasteboard()
+                    pb.clearContents()
+                    self._flash(bool(pb.writeObjects_([img])))
+                else:
+                    self._flash(False)
+            self.web.takeSnapshotWithConfiguration_completionHandler_(None, got)
+
+        def _flash(self, ok):
+            """A tick (or a cross) on the copy button for a moment."""
+            from PyObjCTools import AppHelper
+            sym = "checkmark" if ok else "xmark.circle"
+            self.copy_btn.setImage_(NSImage.imageWithSystemSymbolName_accessibilityDescription_(sym, sym))
+            AppHelper.callLater(1.5, lambda: self.copy_btn.setImage_(
+                NSImage.imageWithSystemSymbolName_accessibilityDescription_("doc.on.doc", "Copy")))
 
         def sync(self):
             if self.web.URL():

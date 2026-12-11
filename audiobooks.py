@@ -5,6 +5,7 @@ server, which is much faster than this Mac; the Mac's own voices run here. The w
 if the app is closed or it is stopped, it goes on from where it was.
 """
 import base64
+import collections
 import io
 import json
 import re
@@ -96,6 +97,22 @@ def _speak(client, voice, text, lang):
         time.sleep(5)
 
 
+def _speak_piece(client, voice, text, lang, rate):
+    """_speak, but a very short piece the voice can't say ("19." alone, a chapter number) doesn't stop the book."""
+    try:
+        return _speak(client, voice, text, lang)
+    except RuntimeError as e:
+        if "no audio" not in str(e) or len(text) > 30:
+            raise
+    if re.fullmatch(r"\d{1,3}\.?", text.strip()):   # Qwen says "Capítulo 19." but not always "19."
+        try:
+            return _speak(client, voice, f"{'Capítulo' if (lang or 'es')[:2] == 'es' else 'Chapter'} {text.strip(' .')}.", lang)
+        except RuntimeError:
+            pass
+    rate = rate or 24000
+    return rate, b"\0\0" * (rate // 2)   # half a second of silence instead
+
+
 def _frames(data):
     with wave.open(io.BytesIO(data)) as w:
         if w.getsampwidth() != 2 or w.getnchannels() != 1:
@@ -137,18 +154,32 @@ def _pieces(text):
     return [x for x in out if re.search(r"\w{2}", x)]   # not bare symbols (e.g. an image's placeholder)
 
 
-def _book(nb, meta_entry):
+def _chapter(head, lang="es"):
+    """The chapter title for a heading, or None. Novels number their chapters ("1", "XIV"), and some ebooks style
+    loose sentences as headings ("pulso en la mano.", "—¿Debería?"): those are no chapter."""
+    head = (head or "").strip()
+    if re.fullmatch(r"\d{1,3}|[IVXLC]{1,7}", head):
+        return f"{'Capítulo' if (lang or 'es')[:2] == 'es' else 'Chapter'} {head}"
+    if not re.search(r"[^\W\d_]{3}", head) or head[0] in "—–-«\"'(" or head[0].islower() or head[-1] in ".…,;:":
+        return None
+    return head
+
+
+def _book(nb, meta_entry, lang="es"):
     """[(text, pause before it, chapter title or None)]: a longer pause between passages, and a chapter where the
     heading changes."""
     with open(nb / ".index" / f"{meta_entry['key']}.jsonl") as f:
         passages = [json.loads(x) for x in f if x.strip()]
-    out, head = [], None
+    out, seen = [], set()
     for p in passages:
-        new = bool(re.search(r"[^\W\d_]{3}", p.get("head") or "")) and p["head"] != head   # "2." is no chapter
-        head = p.get("head") or head
+        heads = re.findall(r"(?m)^#{1,6}\s+(.+?)\s*$", p["text"]) or [p.get("head") or ""]   # "## 8" may be inside
+        heads[:0] = re.findall(r"\A\s*(\d{1,3}|[IVXLC]{1,7})\s*\n\s*\n", p["text"])   # a bare "4" opening a passage
+        new = next((c for h in heads if (c := _chapter(h.strip(" *_"), lang))), None)
+        new = new if new not in seen else None   # a heading carried over from an earlier passage
+        seen.add(new)
         for i, text in enumerate(_pieces(p["text"])):
             first = PAUSE["chapter"] if new else PAUSE["passage"]
-            out.append((text, first if i == 0 else PAUSE["piece"], head if new and i == 0 else None))
+            out.append((text, first if i == 0 else PAUSE["piece"], new if new and i == 0 else None))
     return out
 
 
@@ -201,7 +232,7 @@ def _run(nb, name, meta_entry, voice, lang, job):
 
 def _work(nb, name, meta_entry, voice, lang, job):
     client = _client_fn() if _client_fn else None
-    pieces = _book(nb, meta_entry)
+    pieces = _book(nb, meta_entry, lang)
     st_path, pcm_path = _paths(nb, meta_entry["key"])
     try:
         st = json.loads(st_path.read_text())
@@ -212,13 +243,13 @@ def _work(nb, name, meta_entry, voice, lang, job):
     with open(pcm_path, "ab") as pcm:
         pcm.truncate(st["bytes"])   # drop what was written after the last saved piece
     job.update(total=len(pieces), done=st["done"])
-    began, first = time.time(), st["done"]
+    recent = collections.deque([time.time()], maxlen=31)   # time left from the last 30 pieces: the speed now
     with open(pcm_path, "ab") as pcm:
         for i in range(st["done"], len(pieces)):
             if job["stop"]:
                 return
             text, pause, chapter = pieces[i]
-            rate, frames = _speak(client, voice, text, lang)
+            rate, frames = _speak_piece(client, voice, text, lang, st["rate"])
             if st["rate"] and rate != st["rate"]:
                 raise RuntimeError("the voice changed its sample rate halfway")
             st["rate"] = rate
@@ -232,7 +263,8 @@ def _work(nb, name, meta_entry, voice, lang, job):
             tmp = st_path.with_suffix(".tmp")
             tmp.write_text(json.dumps(st, ensure_ascii=False))
             tmp.replace(st_path)
-            per = (time.time() - began) / (i + 1 - first)
+            recent.append(time.time())
+            per = (recent[-1] - recent[0]) / (len(recent) - 1)
             job["eta"] = int(per * (len(pieces) - i - 1))
     out = nb / f"{Path(name).stem} (audiolibro).m4a"
     _encode(pcm_path, st, out, Path(name).stem)

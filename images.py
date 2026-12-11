@@ -16,7 +16,9 @@ TOOLS = [{"type": "function", "function": {
     "name": "create_image",
     "description": "Create an image with Apple's Image Playground and save it as PNG in the workspace. Image "
                    "Playground opens on the user's screen with your description so they can pick the result, "
-                   "so call it only when the user asks for an image. Write the description in the user's "
+                   "so call it only when the user asks for a picture or illustration. Never for cards, tables, "
+                   "infographics, charts or anything with figures or text: it draws pictures and invents the "
+                   "numbers (use data_card or create_chart for those). Write the description in the user's "
                    "language, short and concrete (who, what, where, style).",
     "parameters": {"type": "object", "properties": {
         "description": {"type": "string", "description": "What the image shows, e.g. 'a cat robbing a bank'."},

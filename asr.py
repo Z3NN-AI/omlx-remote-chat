@@ -6,6 +6,8 @@ Dictation: the window's microphone button records the Mac's default input with f
 meanwhile a process with the model loaded shows the text as it is said (each sentence is kept at a pause), and
 the recording is deleted at the end.
 Run as a script: python asr.py <audio file> <language or auto>  ->  JSON {text, segments: [{start, text}]}
+                 python asr.py cues <audio file> <language or auto>  ->  JSON {cues: [{start, end, text}]}
+                 (sentence by sentence, cut at the pauses: for subtitles)
                  python asr.py live <growing 16 kHz s16le file> <language or auto>  (dictation; see _live)
 """
 import json
@@ -20,6 +22,7 @@ import time
 from pathlib import Path
 
 MODEL = "nativ-community/cohere-transcribe-2.0-4bit"
+VAD = "mlx-community/silero-vad-v6"   # tells a voice from music and noises (~2 MB, downloaded the first time)
 LANGUAGES = {"ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"}
 AUDIO_EXT = {".mp3", ".m4a", ".wav", ".aac", ".flac", ".ogg", ".opus", ".aiff", ".aif", ".caf",
              ".mp4", ".mov", ".m4v", ".mkv", ".webm"}
@@ -71,6 +74,20 @@ _mic = None   # the dictation going on: {rec, live, dir, done, preview, error, t
 def _ffmpeg():
     from videos import _ffmpeg as folder   # here, not at the top: videos imports this module
     return folder() and str(Path(folder()) / "ffmpeg")
+
+
+def cues(path, language=None, timeout=3600):
+    """The speech of a file sentence by sentence, with when each one starts and ends: [{start, end, text}]."""
+    lang = (language or "").lower()[:2]
+    with _lock:
+        env = dict(os.environ)
+        env["PATH"] = ":".join([env.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin"])
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve()), "cues", str(path),
+                            lang if lang in LANGUAGES else "auto"], capture_output=True, text=True, timeout=timeout, env=env)
+    if r.returncode != 0:
+        lines = [x for x in (r.stderr or "").strip().splitlines() if x.strip()]
+        raise RuntimeError(lines[-1] if lines else "the transcription failed")
+    return json.loads(r.stdout.strip().splitlines()[-1])["cues"]
 
 
 def mic_available():
@@ -206,6 +223,97 @@ def _live(pcm, lang):
         stop.wait(0.5)
 
 
+def _pieces(audio, rate=16000):
+    """Where there is speech, as [(start, end)] in samples: cut at pauses of 0.3 s or more, and a piece longer than
+    7 s at its quietest moment after 2.5 s, so each one is a subtitle."""
+    import numpy as np
+    frame = rate // 50   # 20 ms
+    n = len(audio) // frame
+    if n < 10:
+        return []
+    rms = np.sqrt((audio[:n * frame].reshape(n, frame) ** 2).mean(axis=1))
+    idx = np.nonzero(rms > max(0.006, 0.1 * np.percentile(rms, 95)))[0]
+    if not len(idx):
+        return []
+    runs, start, end = [], idx[0], idx[0]
+    for i in idx[1:]:
+        if i - end > 15:
+            runs.append((start, end + 1))
+            start = i
+        end = i
+    runs.append((start, end + 1))
+    out = []
+    for start, end in runs:
+        while end - start > 350:
+            cut = start + 125 + int(np.argmin(rms[start + 125:start + 350]))
+            out.append((start, cut))
+            start = cut
+        out.append((start, end))
+    return [(max(0, a - 5) * frame, min(n, b + 5) * frame) for a, b in out if b - a >= 10]
+
+
+def _voice(audio, rate=16000):
+    """Where someone speaks, with Silero VAD: [(start, end)] in samples, or None if it cannot be used. Pieces less
+    than half a second apart are one sentence if it stays under 7 s; one longer than 7 s is cut at its quietest moment."""
+    import numpy as np
+    try:
+        from mlx_audio.vad import load as load_vad
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            vad = load_vad(VAD)   # (its 8 kHz half is not in the file: not used here)
+        found = vad.get_speech_timestamps(audio, sample_rate=rate, threshold=0.35, min_silence_duration_ms=300,
+                                          speech_pad_ms=120)
+    except Exception:   # noqa: BLE001 - not downloaded, no network…: the loudness method instead
+        return None
+    joined = []
+    for t in found:
+        if joined and t["start"] - joined[-1][1] < rate // 2 and t["end"] - joined[-1][0] <= 7 * rate:   # a breath
+            joined[-1][1] = t["end"]
+        else:
+            joined.append([t["start"], t["end"]])
+    frame = rate // 50
+    out = []
+    for a, b in joined:
+        while b - a > 7 * rate:
+            win = audio[a + int(2.5 * rate):a + 7 * rate]
+            n = len(win) // frame
+            rms = np.sqrt((win[:n * frame].reshape(n, frame) ** 2).mean(axis=1))
+            cut = a + int(2.5 * rate) + int(np.argmin(rms)) * frame
+            out.append((a, cut))
+            a = cut
+        out.append((a, b))
+    return out
+
+
+NOISE = {"oh", "ooh", "oooh", "ah", "aah", "ahh", "uh", "uhh", "um", "umm", "mm", "mmm", "hmm", "huh", "hm", "eh",
+         "ay", "ey", "ha", "haha", "ja", "jaja", "aw", "ow", "whoa", "wow", "shh", "psst"}
+
+
+def _noise(text):
+    """Only sounds (a breath, a groan, «Ooh», «Huuuy»), not words: not a subtitle."""
+    import re
+    words = re.findall(r"[^\W\d_]+", text.lower())
+    return not words or all(w in NOISE or (re.fullmatch(r"[aeiouhy]+", w) and re.search(r"(.)\1\1", w)) for w in words)
+
+
+def _cues(path, lang):
+    import numpy as np
+    from mlx_audio.stt import load
+    raw = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", path, "-vn", "-ac", "1", "-ar", "16000",
+                          "-f", "s16le", "-"], capture_output=True, check=True).stdout
+    audio = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768
+    model = load(MODEL)
+    out = []
+    pieces = _voice(audio)
+    for a, b in pieces if pieces is not None else _pieces(audio):
+        text = model.generate(audio[a:b], language=None if lang == "auto" else lang, transcript_mode="clean",
+                              sample_rate=16000).text.strip()
+        if text and not _noise(text):
+            out.append({"start": round(a / 16000, 2), "end": round(b / 16000, 2), "text": text})
+    print(json.dumps({"cues": out}, ensure_ascii=False))
+
+
 def with_marks(result, clock):
     """Text with a [mm:ss] mark at each segment (the model cuts long audio in ~35 s pieces)."""
     parts = [f"[{clock(s.get('start') or 0)}] {s['text'].strip()}" for s in result.get("segments") or []
@@ -223,4 +331,9 @@ def _main():
 
 
 if __name__ == "__main__":
-    _live(sys.argv[2], sys.argv[3]) if sys.argv[1] == "live" else _main()
+    if sys.argv[1] == "live":
+        _live(sys.argv[2], sys.argv[3])
+    elif sys.argv[1] == "cues":
+        _cues(sys.argv[2], sys.argv[3])
+    else:
+        _main()
