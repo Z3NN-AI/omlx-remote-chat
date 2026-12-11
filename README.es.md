@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/icon-256.png" width="128" alt=""></p>
 
-# oMLX Remote Chat
+# Agents Workbench
 
 **Cliente de chat nativo para macOS que se conecta a un servidor [oMLX](https://github.com/jundot/omlx) que corre en otro Mac de tu red.**
 
@@ -56,12 +56,12 @@ Ejecuta tus modelos en un Mac mini / Mac Studio con oMLX y úsalos desde el port
 ## Instalación
 
 ```bash
-git clone https://github.com/Z3NN-AI/omlx-remote-chat.git
-cd omlx-remote-chat
+git clone https://github.com/Z3NN-AI/agents-workbench.git
+cd agents-workbench
 ./install.sh
 ```
 
-El instalador crea un entorno virtual dentro de la carpeta y añade **oMLX Remote Chat.app** a `/Applications` (o a `~/Applications` si no puede escribir ahí). Ábrelo, escribe la dirección del servidor y la API key (está en el panel de administración de oMLX), pulsa **Probar conexión** y **Guardar**.
+El instalador crea un entorno virtual dentro de la carpeta y añade **Agents Workbench.app** a `/Applications` (o a `~/Applications` si no puede escribir ahí). Ábrelo, escribe la dirección del servidor y la API key (está en el panel de administración de oMLX), pulsa **Probar conexión** y **Guardar**.
 
 También puedes lanzarlo sin la app: `.venv/bin/python remote_chat.py` (añade `--browser` para usar el navegador en lugar de una ventana nativa).
 
@@ -116,7 +116,7 @@ Se agradecen pull requests con idiomas nuevos.
 
 ## Cambios
 
-Mira [CHANGELOG.md](CHANGELOG.md) y las [versiones publicadas](https://github.com/Z3NN-AI/omlx-remote-chat/releases). Para actualizar: `git pull && ./install.sh`, cierra la app (⌘Q) y ábrela de nuevo.
+Mira [CHANGELOG.md](CHANGELOG.md) y las [versiones publicadas](https://github.com/Z3NN-AI/agents-workbench/releases). Para actualizar: `git pull && ./install.sh`, cierra la app (⌘Q) y ábrela de nuevo.
 
 ## Licencia
 

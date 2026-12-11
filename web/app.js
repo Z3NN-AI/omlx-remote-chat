@@ -1,5 +1,5 @@
 'use strict';
-// oMLX Remote Chat — UI. Talks to oMLX through the local server (/api/... -> oMLX server).
+// Agents Workbench — UI. Talks to oMLX through the local server (/api/... -> oMLX server).
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const CHAT_TYPES = new Set(['llm', 'vlm']);
@@ -1068,7 +1068,7 @@ function deleteChat(id) {
 
 // ---------- message rendering ----------
 function emptyState() {
-  return `<div class="empty"><img src="logo.svg" alt=""><h1>${t('empty.title')}</h1>
+  return `<div class="empty"><img src="logo.png" alt=""><h1>${t('empty.title')}</h1>
     <div>${S.prefs.model ? t('empty.model', { model: `<b>${esc(modelName(S.prefs.model))}</b>` }) : t('empty.chooseModel')}</div></div>`;
 }
 
@@ -1120,7 +1120,7 @@ function editQuestion(row, m, idx, text) {
 function assistantRow(model) {
   const row = document.createElement('div');
   row.className = 'row assistant';
-  row.innerHTML = `<div class="who"><img src="logo.svg" alt="">${esc(modelName(model))}</div><div class="body"></div>`;
+  row.innerHTML = `<div class="who"><img src="logo.png" alt="">${esc(modelName(model))}</div><div class="body"></div>`;
   return { row, body: $('.body', row) };
 }
 
@@ -1975,7 +1975,7 @@ function openSettings() {
       <label class="check"><input id="setTgGroups" type="checkbox" ${S.cfg.telegram?.groups ? 'checked' : ''}> ${t('tg.groups')}</label>
       <small>${t('tg.groupsHint')}</small>
       <small>${t('tg.hint')}</small><small id="setTgStatus"></small></div>
-    <div class="toolbar"><small class="muted-txt">oMLX Remote Chat ${esc(S.cfg.version || '')}</small><span class="spacer"></span><button id="setSave" class="btn btn-accent">${t('common.save')}</button></div>
+    <div class="toolbar"><small class="muted-txt">Agents Workbench ${esc(S.cfg.version || '')}</small><span class="spacer"></span><button id="setSave" class="btn btn-accent">${t('common.save')}</button></div>
   </div>`;
   $('#setServer').onclick = openSetup;
   if ($('#setVoice')) $('#setVoice').onclick = openVoices;

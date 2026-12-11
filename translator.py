@@ -338,7 +338,7 @@ class Job:
             writer.end_page()
         writer.close()
         doc = pymupdf.open(str(raw))
-        doc.set_metadata({"title": f"{title} ({self.lang})", "creator": "oMLX Remote Chat"})
+        doc.set_metadata({"title": f"{title} ({self.lang})", "creator": "Agents Workbench"})
         for i, p in enumerate(doc, 1):  # page numbers
             p.insert_text((page.width / 2 - 6, page.height - 30), str(i), fontsize=9, color=(0.4, 0.4, 0.4))
         doc.save(str(path), garbage=3, deflate=True)

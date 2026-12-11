@@ -1,16 +1,17 @@
 #!/bin/bash
-# oMLX Remote Chat installer for macOS.
+# Agents Workbench installer for macOS.
 # Creates a Python virtual environment in this folder, installs the dependencies and
-# builds "oMLX Remote Chat.app" in ~/Applications pointing at this folder.
+# builds "Agents Workbench.app" in ~/Applications pointing at this folder.
 set -euo pipefail
 cd "$(dirname "$0")"
 DIR="$(pwd)"
 # /Applications if we can write there (shows in Finder and Launchpad), otherwise ~/Applications.
 APPS="/Applications"; [ -w "$APPS" ] || { APPS="$HOME/Applications"; mkdir -p "$APPS"; }
-APP="$APPS/oMLX Remote Chat.app"
+APP="$APPS/Agents Workbench.app"
+OLD_APP="$APPS/oMLX Remote Chat.app"   # the app's first name
 VERSION="$(sed -n 's/^VERSION = "\(.*\)"/\1/p' remote_chat.py)"
 
-if [ "$(uname)" != "Darwin" ]; then echo "oMLX Remote Chat only runs on macOS."; exit 1; fi
+if [ "$(uname)" != "Darwin" ]; then echo "Agents Workbench only runs on macOS."; exit 1; fi
 
 if command -v uv >/dev/null 2>&1; then
   echo "→ Creating the virtual environment with uv…"
@@ -37,27 +38,27 @@ else
 fi
 
 echo "→ Building ${APP}…"
-rm -rf "$APP"
+rm -rf "$APP" "$OLD_APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-cat > "$APP/Contents/MacOS/oMLX Remote Chat" <<LAUNCH
+cat > "$APP/Contents/MacOS/Agents Workbench" <<LAUNCH
 #!/bin/sh
-# If you move the oMLX Remote Chat folder, run install.sh again.
+# If you move the Agents Workbench folder, run install.sh again.
 exec "$DIR/.venv/bin/python" "$DIR/remote_chat.py"
 LAUNCH
-chmod +x "$APP/Contents/MacOS/oMLX Remote Chat"
+chmod +x "$APP/Contents/MacOS/Agents Workbench"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>oMLX Remote Chat</string>
-  <key>CFBundleDisplayName</key><string>oMLX Remote Chat</string>
+  <key>CFBundleName</key><string>Agents Workbench</string>
+  <key>CFBundleDisplayName</key><string>Agents Workbench</string>
   <key>CFBundleIdentifier</key><string>io.github.omlx-remote-chat</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleExecutable</key><string>oMLX Remote Chat</string>
+  <key>CFBundleExecutable</key><string>Agents Workbench</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
@@ -68,4 +69,4 @@ PLIST
 touch "$APP"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" 2>/dev/null || true
 
-echo "✓ Installed in $APPS. Open “oMLX Remote Chat” from there, Launchpad or Spotlight."
+echo "✓ Installed in $APPS. Open “Agents Workbench” from there, Launchpad or Spotlight."

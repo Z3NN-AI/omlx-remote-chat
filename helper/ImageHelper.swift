@@ -1,4 +1,4 @@
-// oMLX Remote Chat image helper.
+// Agents Workbench image helper.
 // Opens Apple's Image Playground with a description already filled in; the image the user picks is
 // saved as PNG. Usage: ImageHelper "<description>" <output.png>
 // The result goes to "<output.png>.status" ("ok", "cancelled" or "error: …"), because `open -W`
@@ -43,7 +43,7 @@ final class Delegate: NSObject, NSApplicationDelegate, ImagePlaygroundViewContro
         vc.concepts = [.text(prompt)]
         vc.delegate = self
         window = NSWindow(contentViewController: vc)
-        window.title = "oMLX Remote Chat · Image Playground"
+        window.title = "Agents Workbench · Image Playground"
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

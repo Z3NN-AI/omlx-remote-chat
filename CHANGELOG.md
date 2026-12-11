@@ -4,6 +4,9 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 ## [Unreleased]
 
+### Changed
+- New name, **Agents Workbench**, and a new icon. The repository moved to `Z3NN-AI/agents-workbench` (the old address redirects). `install.sh` builds `Agents Workbench.app` and removes the old `oMLX Remote Chat.app`. Your data stays where it was: the folders keep the old name (`~/Documents/oMLX Remote Chat`, `~/Library/Application Support/oMLX Remote Chat`), so conversations, skills, tools and permissions carry on as they were.
+
 ## [1.4.0] - 2026-12-11
 
 ### Added
@@ -116,9 +119,9 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 First public release.
 
-[Unreleased]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.4.0...HEAD
-[1.4.0]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.3.0...v1.4.0
-[1.3.0]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.2.0...v1.3.0
-[1.2.0]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.1.0...v1.2.0
-[1.1.0]: https://github.com/Z3NN-AI/omlx-remote-chat/compare/v1.0.0...v1.1.0
-[1.0.0]: https://github.com/Z3NN-AI/omlx-remote-chat/releases/tag/v1.0.0
+[Unreleased]: https://github.com/Z3NN-AI/agents-workbench/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Z3NN-AI/agents-workbench/compare/v1.3.0...v1.4.0
+[1.3.0]: https://github.com/Z3NN-AI/agents-workbench/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/Z3NN-AI/agents-workbench/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/Z3NN-AI/agents-workbench/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/Z3NN-AI/agents-workbench/releases/tag/v1.0.0

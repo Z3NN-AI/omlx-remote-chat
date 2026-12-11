@@ -401,7 +401,7 @@ def open_url(url, wait=True, lang="en"):
         if not _check(text):
             return text
         subprocess.Popen(["osascript", "-e", "on run argv", "-e",
-                          "display notification (item 1 of argv) with title \"oMLX Remote Chat\" sound name \"Glass\"",
+                          "display notification (item 1 of argv) with title \"Agents Workbench\" sound name \"Glass\"",
                           "-e", "end run", ASK.get(lang, ASK["en"])])
         end = time.time() + HUMAN_WAIT
         while time.time() < end:

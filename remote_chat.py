@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""oMLX Remote Chat — desktop client for an oMLX server (https://github.com/jundot/omlx).
+"""Agents Workbench — desktop client for an oMLX server (https://github.com/jundot/omlx).
 
 A small local server serves the UI (web/) and bridges it with oMLX:
   /api/...           -> forwarded to oMLX with the API key (streaming)
@@ -55,11 +55,11 @@ import tts
 import videos
 import workspace
 
-APP_NAME = "oMLX Remote Chat"
+APP_NAME = "Agents Workbench"
 VERSION = "1.4.0"
 HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
-DATA = Path.home() / "Library" / "Application Support" / APP_NAME
+DATA = Path.home() / "Library" / "Application Support" / "oMLX Remote Chat"   # the app's first name: existing data stays put
 CONFIG = DATA / "config.json"
 STATE = DATA / "state.json"
 TOKEN = secrets.token_urlsafe(24)
