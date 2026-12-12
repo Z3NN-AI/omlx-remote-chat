@@ -94,8 +94,13 @@ def prefer(model):
 
 # ---------- folders ----------
 def _base(root, lang):
-    return workspace._safe(Path(root or workspace.DEFAULT_ROOT).expanduser().resolve(),
-                           FOLDERS.get((lang or "")[:2], "notebooks"))
+    """The language's folder, or the one already made in another language: changing the app's language must
+    not hide the notebooks."""
+    ws = Path(root or workspace.DEFAULT_ROOT).expanduser().resolve()
+    name = FOLDERS.get((lang or "")[:2], "notebooks")
+    if not (ws / name).is_dir():
+        name = next((n for n in {*FOLDERS.values(), "notebooks"} if (ws / n).is_dir()), name)
+    return workspace._safe(ws, name)
 
 
 def _slug(name):

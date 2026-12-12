@@ -4,6 +4,11 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-12
+
+### Fixed
+- Changing the app's language no longer hides your notebooks. Their folder was named after the language (`cuadernos/` in Spanish, `notebooks/` in English), so after switching to English the Notebooks window showed none and offered to make a new one. The app now keeps using the folder that already exists, whatever the language.
+
 ## [1.5.0] - 2026-12-11
 
 ### Added
@@ -125,7 +130,8 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 First public release.
 
-[Unreleased]: https://github.com/Z3NN-AI/agents-workbench/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/Z3NN-AI/agents-workbench/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/Z3NN-AI/agents-workbench/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/Z3NN-AI/agents-workbench/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Z3NN-AI/agents-workbench/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Z3NN-AI/agents-workbench/compare/v1.2.0...v1.3.0
